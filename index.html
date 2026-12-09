@@ -1998,9 +1998,8 @@ function processFile(file) {
         document.getElementById('headerDateVal').textContent = d;
       }
 
-      // Re-render with first available contract
-      const firstKey = Object.keys(newData)[0];
-      currentContract = firstKey;
+      // Re-render with the nearest unsettled contract
+      activateContract(nearestContract(newData));
       render(currentContract);
 
       setStatus('success', `✅ 成功載入！共 ${contractCount} 個契約，已自動更新所有圖表。`);
@@ -2126,6 +2125,21 @@ function rebuildContractButtons(data) {
     btn.innerHTML = `${key}<br><span style="font-size:9px;opacity:.6">${expFmt}</span>`;
     bar.appendChild(btn);
   });
+}
+
+// 預設契約：最近一個還沒結算的（用台灣時間判斷，結算日 13:30 之後換下一個）。
+// 全部都到期了（例如上傳舊的 CSV）就取到期日最早的。
+function nearestContract(data) {
+  const t = new Date(Date.now() + 8 * 3600e3);   // 這個物件的 UTC 欄位 = 台灣時間
+  const today = t.toISOString().slice(0, 10).replace(/-/g, '');
+  const settled = t.getUTCHours() * 60 + t.getUTCMinutes() >= 13 * 60 + 30;
+  const byExpiry = Object.keys(data).sort((a, b) => (data[a].expiry || '').localeCompare(data[b].expiry || ''));
+  return byExpiry.find(k => data[k].expiry > today || (data[k].expiry === today && !settled)) ?? byExpiry[0];
+}
+
+function activateContract(key) {
+  currentContract = key;
+  document.querySelectorAll('.contract-btn').forEach(b => b.classList.toggle('active', b.dataset.contract === key));
 }
 
 // ============================================================
@@ -3067,6 +3081,7 @@ function mergeBakedBtHistory() {
 // ============================================================
 window.addEventListener('load', () => {
   mergeBakedBtHistory();
+  activateContract(nearestContract(RAW_DATA));
   render(currentContract);
   updateBtBadge();
   // Restore evo log from history
