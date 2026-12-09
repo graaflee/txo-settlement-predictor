@@ -38,6 +38,9 @@ HTML_FILE = PROJECT_DIR / "TXO結算價預測 (1).html"
 SHIOAJI_CONFIG_FILE = PROJECT_DIR / "shioaji_config.json"  # 不進 git，裡面存永豐 API Key/Secret
 INTRADAY_STATE_FILE = PROJECT_DIR / "intraday_pcp_state.json"  # 不進 git，只是拿來跟上次比對用的暫存值
 DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub Pages，網頁以 index.html 發布
+REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 不進 git，記錄寄過哪一季的檢視報告
+REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
+REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
 
 # 另一個 Claude session 維護的券商信件情報資料庫（見該目錄的 README.md）。
@@ -334,13 +337,13 @@ def send_email(subject, body):
     設定檔不存在或內容不完整時，只印出警告、不讓整支腳本因為寄信失敗而中斷。"""
     if not EMAIL_CONFIG_FILE.exists():
         print(f"（找不到 {EMAIL_CONFIG_FILE.name}，略過寄信。請照說明建立這個檔案。）")
-        return
+        return False
     try:
         cfg = json.loads(EMAIL_CONFIG_FILE.read_text(encoding="utf-8"))
         from_email, app_password, to_email = cfg["from_email"], cfg["app_password"], cfg["to_email"]
     except (json.JSONDecodeError, KeyError) as e:
         print(f"（{EMAIL_CONFIG_FILE.name} 格式不對，略過寄信：{e}）")
-        return
+        return False
 
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -353,8 +356,10 @@ def send_email(subject, body):
             server.login(from_email, app_password)
             server.send_message(msg)
         print("（已寄出通知信）")
+        return True
     except Exception as e:
         print(f"（寄信失敗，不影響回測紀錄本身：{e}）")
+        return False
 
 
 def git_run(*args):
@@ -1107,6 +1112,91 @@ def closing_report(max_retries=1, retry_interval_sec=0):
     return True
 
 
+# ============================================================
+# 季檢視報告（2026-12-09 定的規則，之後照表操作，不要看到結果才改標準）
+# ============================================================
+# 每季：看主預測、簡單基準、六法 Ensemble 的平均誤差，只看不改。
+# 觸發重評（看最近 REVIEW_WINDOW 次結算）：主預測誤差超過簡單基準的 REVIEW_BASELINE_RATIO 倍，或輸給六法。
+# 每年（寄第四季報告時）：做一次完整回放重評。
+# 結算/夜盤制度改變、資料來源異常這類觸發無法自動判斷。
+
+def previous_quarter(day):
+    q = (day.month - 1) // 3 + 1
+    return (day.year - 1, 4) if q == 1 else (day.year, q - 1)
+
+
+def build_review(history, year, quarter):
+    """回傳 (信件標題, 內文)。只用到該季季末為止的紀錄，晚幾天寄結果也一樣。"""
+    end = f"{year}/{quarter * 3:02d}/31"
+    start = f"{year}/{quarter * 3 - 2:02d}/01"
+    rows = []
+    for r in history:
+        p = r.get("pred", {})
+        main = p["ns"] if p.get("ns") is not None else p.get("ens")  # 主預測的規則
+        if r.get("actual") is None or r["date"] > end or None in (main, p.get("bn"), p.get("ens")):
+            continue
+        rows.append((r["date"], bool(r.get("backfilled")),
+                     abs(main - r["actual"]), abs(p["bn"] - r["actual"]), abs(p["ens"] - r["actual"])))
+
+    def mae(part):
+        return [sum(x[i] for x in part) / len(part) for i in (2, 3, 4)]
+
+    def line(label, part):
+        if not part:
+            return f"- {label}：沒有紀錄"
+        m, b, e = mae(part)
+        return (f"- {label}（{len(part)} 筆，{part[0][0]}~{part[-1][0]}）："
+                f"主預測 {m:.0f}｜簡單基準 {b:.0f}｜六法 {e:.0f}｜主預測÷基準 {m / b:.2f}")
+
+    recent = rows[-REVIEW_WINDOW:]
+    reasons = []
+    if len(recent) < REVIEW_WINDOW:
+        verdict = f"紀錄不足 {REVIEW_WINDOW} 筆，這次不判斷"
+    else:
+        m, b, e = mae(recent)
+        if m > b * REVIEW_BASELINE_RATIO:
+            reasons.append(f"主預測誤差是簡單基準的 {m / b:.2f} 倍（門檻 {REVIEW_BASELINE_RATIO}）")
+        if m > e:
+            reasons.append(f"主預測（{m:.0f}）輸給六法 Ensemble（{e:.0f}）")
+        verdict = "建議重評：" + "；".join(reasons) if reasons else "正常，主預測維持夜盤隱含價"
+
+    tag = "需重評" if reasons else ("年度重評" if quarter == 4 else "")
+    subject = f"【TXO 季檢視{'｜' + tag if tag else ''}】{year} Q{quarter}"
+    annual = "\n※ 第四季同時是年度重評時點：請找 Claude 做一次完整回放，決定要不要換方法。\n" if quarter == 4 else ""
+    body = f"""【TXO 季檢視】{year} Q{quarter}
+結論：{verdict}
+{annual}
+平均誤差（點，越小越好）
+{line('本季', [x for x in rows if x[0] >= start])}
+{line(f'近 {REVIEW_WINDOW} 筆（判斷依據）', recent)}
+{line('近 100 筆', rows[-100:])}
+
+近 {REVIEW_WINDOW} 筆裡有 {sum(x[1] for x in recent)} 筆是事後回補重建的紀錄。
+誤差大小跟著行情波動走，請看彼此的相對值，不要跟前幾季的點數比。
+自動檢查不到的情況：結算或夜盤制度改變、資料來源異常，遇到時不必等下一季。
+"""
+    return subject, body
+
+
+def quarterly_review():
+    """新的一季開始後寄上一季的檢視報告，每季一次。寄失敗回傳 False（runner 稍後重試）。"""
+    year, quarter = previous_quarter(datetime.now(timezone(timedelta(hours=8))))
+    label = f"{year}Q{quarter}"
+    try:
+        sent = json.loads(REVIEW_STATE_FILE.read_text(encoding="utf-8")).get("last", "")
+    except Exception:
+        sent = ""
+    if sent >= label:
+        return True
+    sync_remote()
+    subject, body = build_review(load_history(), year, quarter)
+    print(body)
+    if not send_email(subject, body):
+        return False
+    REVIEW_STATE_FILE.write_text(json.dumps({"last": label}), encoding="utf-8")
+    return True
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "predict_am":
@@ -1117,6 +1207,9 @@ if __name__ == "__main__":
         closing_report()
     elif mode == "intraday_pcp":
         intraday_pcp_check()
+    elif mode == "review":  # 只預覽目前這一季的檢視報告，不寄信、不記錄
+        today = datetime.now()
+        print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp]")
+        print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp|review]")
         sys.exit(1)
