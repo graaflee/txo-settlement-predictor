@@ -308,6 +308,7 @@ def intraday_pcp_check():
     diff_note = f"，較上次 {diff:+.0f} 點" if diff is not None else "（本契約第一次記錄）"
     print(f"[{now_str}] {contract_label} 契約盤中隱含價：{value}（{n_strikes} 檔履約價有效）{diff_note}")
 
+    sync_remote()
     update_html_intraday_pcp(value, contract_label, now_str)
 
     INTRADAY_STATE_FILE.write_text(json.dumps(
@@ -355,12 +356,33 @@ def send_email(subject, body):
         print(f"（寄信失敗，不影響回測紀錄本身：{e}）")
 
 
+def git_run(*args):
+    return subprocess.run(["git", *args], cwd=PROJECT_DIR, capture_output=True, text=True, encoding="utf-8")
+
+
+def sync_remote():
+    """把遠端的新 commit 併進本機（pull --rebase）。在產生任何檔案變更「之前」呼叫，這次的網頁快照
+    就會疊在最新版本上。2026-12-05 發現：別的地方直接推了回補記錄到 GitHub，之後本機每次 push 都被拒絕，
+    雲端 dashboard 停了好幾天。併不起來（衝突）就還原成原狀；回傳 (成功與否, 錯誤訊息)。"""
+    try:
+        pull = git_run("pull", "--rebase")
+        if pull.returncode == 0:
+            return True, ""
+        git_run("rebase", "--abort")  # 沒有進行中的 rebase 時這行只會回錯誤碼，無副作用
+        err = pull.stderr.strip() or pull.stdout.strip()
+    except Exception as e:
+        err = str(e)
+    print(f"（git 同步遠端失敗，不影響主流程：{err}）")
+    return False, err
+
+
 def git_commit_and_push(message):
     """排程跑完後，把這次產生的變更（網頁快照、回測歷史）commit + push 回 GitHub。
     2026-09-09 發現：網頁的即時資料只存在工作目錄裡、從沒進版控，導致一次 git revert
     意外把當天排程剛同步的資料洗掉。加這個之後，每次排程跑完都會留下一個版本快照，
     之後任何 git 操作要動到這兩個檔案，都至少有紀錄可以救回來。
-    這一步失敗（沒網路、git 沒設定等）只印警告，此時播報跟寄信都已經做完了，不影響主流程。"""
+    這一步失敗（沒網路、git 沒設定等）不影響主流程（此時播報跟寄信都已經做完了），但 push 不上去代表
+    雲端 dashboard 停在舊資料，所以要寄信通知。"""
     try:
         shutil.copyfile(HTML_FILE, PROJECT_DIR / "index.html")
         subprocess.run(["git", "add", "TXO結算價預測 (1).html", "index.html", "backtest_history.json"],
@@ -374,9 +396,20 @@ def git_commit_and_push(message):
             else:
                 print(f"（git commit 失敗，不影響主流程：{commit.stderr.strip() or commit.stdout.strip()}）")
             return
-        push = subprocess.run(["git", "push"], cwd=PROJECT_DIR, capture_output=True, text=True, encoding="utf-8")
+        push = git_run("push")
+        err = push.stderr.strip()
         if push.returncode != 0:
-            print(f"（已本機 commit，但 push 失敗（可能沒網路），之後可以手動 push：{push.stderr.strip()}）")
+            # 執行期間遠端剛好又有新 commit：同步後再推一次
+            ok, sync_err = sync_remote()
+            if ok:
+                push = git_run("push")
+                err = push.stderr.strip()
+            else:
+                err = f"{err}\n\n同步遠端也失敗：{sync_err}"
+        if push.returncode != 0:
+            print(f"（已本機 commit，但 push 失敗，雲端 dashboard 沒有更新：{err}）")
+            send_email("[TXO automation FAILED] dashboard push",
+                       f"已在本機 commit「{message}」，但推不上 GitHub，雲端 dashboard 停在舊資料。\n\n{err}")
         else:
             print("（已自動 commit + push 這次的網頁快照與回測歷史）")
     except Exception as e:
@@ -771,6 +804,7 @@ def fetch_latest_csv(start_date, max_back_days=5):
 # ============================================================
 
 def generate_prediction_report(session_label, use_today_csv, save_pending):
+    sync_remote()
     today = datetime.now()
 
     if use_today_csv:
@@ -961,6 +995,7 @@ def build_discrepancy_report(record, history, n=10):
 # 15:00 / 16:00 / 17:00），每次執行只試一次；已經記錄過的話會自動跳過，不會重複入帳。
 
 def closing_report(max_retries=1, retry_interval_sec=0):
+    sync_remote()
     pending_file = PROJECT_DIR / "pending_prediction.json"
     if not pending_file.exists():
         # 可能是同一天稍早已經成功執行過（pending 用完會被刪除），檢查歷史檔避免誤判成失敗
