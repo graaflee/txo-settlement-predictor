@@ -27,7 +27,7 @@ import time
 import smtplib
 import shutil
 from email.message import EmailMessage
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib import request, parse
 
@@ -38,7 +38,7 @@ HTML_FILE = PROJECT_DIR / "TXO結算價預測 (1).html"
 SHIOAJI_CONFIG_FILE = PROJECT_DIR / "shioaji_config.json"  # 不進 git，裡面存永豐 API Key/Secret
 INTRADAY_STATE_FILE = PROJECT_DIR / "intraday_pcp_state.json"  # 不進 git，只是拿來跟上次比對用的暫存值
 DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub Pages，網頁以 index.html 發布
-INTRADAY_ALERT_THRESHOLD = 30  # 盤中隱含價比上次記錄變動超過這個點數才寄信提醒，避免每次排程都寄信
+INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
 
 # 另一個 Claude session 維護的券商信件情報資料庫（見該目錄的 README.md）。
 # 這批資料要靠 LLM 讀 Gmail/PDF 才能更新，不是本腳本能自動維護的，只負責讀取現有內容；
@@ -237,20 +237,19 @@ def compute_intraday_pcp(api, calls, puts):
 
 
 def update_html_intraday_pcp(value, contract_label, ts_str):
-    """更新網頁 header 上的「盤中隱含價」小卡片（intradayPcpVal / intradayPcpTime），
-    找不到標記或寫入失敗都只印警告，不影響主流程。"""
+    """把查到的盤中隱含價烘進網頁的 INTRADAY_PCP；要不要顯示由網頁依開啟當下的時間判斷
+    （只顯示今天查的、契約還沒結算的值）。找不到標記或寫入失敗都只印警告，不影響主流程。"""
     if not HTML_FILE.exists():
         return
     try:
-        html = HTML_FILE.read_text(encoding="utf-8")
-        html2 = re.sub(r'(<span id="intradayPcpVal">)[^<]*(</span>)',
-                        rf'\g<1>{value:.0f}（{contract_label}）\g<2>', html)
-        html2 = re.sub(r'(<span id="intradayPcpTime"[^>]*>)[^<]*(</span>)',
-                        rf'\g<1>{ts_str}\g<2>', html2)
-        if html2 == html:
-            print("（網頁同步：找不到 intradayPcpVal/intradayPcpTime 標記，略過盤中隱含價同步。）")
-            return
-        HTML_FILE.write_text(html2, encoding="utf-8")
+        lines = HTML_FILE.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(lines):
+            if line.startswith("const INTRADAY_PCP = "):
+                data = {"contract": contract_label, "value": value, "ts": ts_str}
+                lines[i] = f"const INTRADAY_PCP = {json.dumps(data)};"
+                HTML_FILE.write_text("\n".join(lines), encoding="utf-8")
+                return
+        print("（網頁同步：找不到 INTRADAY_PCP 標記，略過盤中隱含價同步。）")
     except Exception as e:
         print(f"（盤中隱含價網頁同步失敗，不影響紀錄本身：{e}）")
 
@@ -273,11 +272,13 @@ def intraday_pcp_check():
         print(f"（找不到 shioaji_guard，為避免違反出差規定，略過盤中PCP檢查：{e}）")
         return
 
-    today = datetime.now()
+    today = datetime.now(timezone(timedelta(hours=8)))  # 台灣時間；電腦在國外時網頁的「今天」判斷才對得上
+    # 結算日 13:30 之後，當天到期的契約已經結算，改查下一個
+    first_day = today.date() + timedelta(days=1 if (today.hour, today.minute) >= (13, 30) else 0)
     try:
         with shioaji_session(cfg["api_key"], cfg["secret_key"]) as api:
             time.sleep(5)  # 等合約表非同步載入完成
-            nearest, calls, puts = find_nearest_txo_chain(api, today.date())
+            nearest, calls, puts = find_nearest_txo_chain(api, first_day)
             if nearest is None:
                 print("目前抓不到任何臺指選擇權合約鏈，略過。")
                 return
@@ -317,13 +318,13 @@ def intraday_pcp_check():
 
     if diff is not None and abs(diff) >= INTRADAY_ALERT_THRESHOLD:
         direction = "上漲" if diff > 0 else "下跌"
-        msg = (f"【TXO 盤中隱含價異動】{now_str}\n"
-               f"契約：{contract_label}\n"
-               f"隱含價從 {prev_value:.0f} {direction}到 {value:.0f}（變動 {diff:+.0f} 點，"
-               f"超過提醒門檻 {INTRADAY_ALERT_THRESHOLD} 點）\n"
-               f"（僅供盤中參考，不影響 Ensemble 權重計算——這個方法還沒有累積回測歷史）")
+        msg = (f"【盤中異動】{now_str}\n"
+               f"契約：{contract_label} 結算\n"
+               f"盤中隱含價從 {prev_value:.0f} {direction}到 {value:.0f}（比上次查詢 {diff:+.0f} 點，"
+               f"達到提醒門檻 {INTRADAY_ALERT_THRESHOLD} 點）\n"
+               f"（盤中即時查詢，僅供參考，不是結算價預測紀錄）")
         print(msg)
-        send_email(f"【TXO盤中隱含價異動】{direction}{abs(diff):.0f}點", msg)
+        send_email(f"【盤中異動】TXO 隱含價{direction} {abs(diff):.0f} 點 → {value:.0f}（{today:%H:%M}）", msg)
 
     git_commit_and_push(f"盤中PCP {now_str} {contract_label} {value}")
 
