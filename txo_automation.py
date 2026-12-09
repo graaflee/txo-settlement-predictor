@@ -614,6 +614,24 @@ def update_html_baseline(value, date_str):
         print(f"（簡單基準同步失敗，不影響預測本身：{e}）")
 
 
+def update_html_night_implied(night_map, date_str):
+    """把當天的夜盤隱含價 {契約: 值} 烘進網頁的 NIGHT_IMPLIED（主預測卡片用；沒有它網頁只能退回六法 Ensemble）。
+    空的 dict 也照寫，避免沿用前一天的舊值。找不到標記或寫入失敗只印警告。"""
+    if not HTML_FILE.exists():
+        return
+    try:
+        lines = HTML_FILE.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(lines):
+            if line.startswith("let NIGHT_IMPLIED = "):
+                lines[i] = (f"let NIGHT_IMPLIED = {json.dumps(night_map)};  "
+                            f"let NIGHT_IMPLIED_DATE = '{date_str}';")
+                HTML_FILE.write_text("\n".join(lines), encoding="utf-8")
+                return
+        print("（網頁同步：找不到 NIGHT_IMPLIED 標記，略過夜盤隱含價同步。）")
+    except Exception as e:
+        print(f"（夜盤隱含價同步失敗，不影響預測本身：{e}）")
+
+
 def fetch_settlement_prices(year, month):
     """查詢台期所「臺指選擇權（TXO）最後結算價」表，回傳 {契約: 最後結算價}。
     這個表同時涵蓋週三(W系列)、週五(F系列，2025-06-27上市)、月選共 3 種結算契約，
@@ -835,11 +853,22 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 
     # 注意：要用「今天」的日期查夜盤，不是 date_str。台期所的夜盤歸屬日規則是
     # 「T-1 15:00 ~ T 05:00」算在 T 的盤後資料裡，所以「今天開盤前的那個晚上」要查今天的檔案
-    # （2026-08-26 實測發現查錯日期的 bug）。夜盤隱含價是第 6 種正式方法，不只是參考文字。
-    night_implied = fetch_night_session_implied(today.strftime("%Y/%m/%d")).get(contract)
+    # （2026-08-26 實測發現查錯日期的 bug）。
+    night_map = fetch_night_session_implied(today.strftime("%Y/%m/%d"))
+    night_implied = night_map.get(contract)
+    update_html_night_implied(night_map, today.strftime("%Y/%m/%d"))
 
     ens = compute_ensemble(analysis["maxPainStrike"], analysis["impliedPrice"],
                             analysis["oiCenter"], analysis["volCenter"], hb, night_implied, weights)
+
+    # 主預測（2026-12-09 起）：用夜盤隱含價，沒有夜盤資料才退回六法 Ensemble。
+    # 逐筆回放 355 個結算日，平均誤差 207 點，六法 Ensemble 是 295 點。
+    main = night_implied if night_implied is not None else ens
+    main_label = "夜盤隱含價" if night_implied is not None else "無夜盤資料，改用六法 Ensemble"
+    stale_note = ""
+    if use_today_csv and night_implied is not None:
+        stale_note = (f"\n※ 夜盤是今天清晨收盤的資料，還沒反映今天日盤；"
+                      f"今天日盤收盤的 PCP隱含價是 {fmt_or_dash(analysis['impliedPrice'])}")
 
     # 簡單基準：台指期夜盤收盤（不納入 Ensemble，只當對照；抓不到不影響主流程）
     baseline = None
@@ -864,7 +893,9 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     msg = f"""【TXO {session_label}播報】{today.strftime('%Y/%m/%d')}
 最近待結算契約：{contract_line}
 
-Ensemble 綜合預測：{fmt_or_dash(ens)}
+主預測（{main_label}）：{fmt_or_dash(main)}{stale_note}
+
+參考：六法 Ensemble {fmt_or_dash(ens)}
 - Max Pain：{fmt_or_dash(analysis['maxPainStrike'])}（權重 {weights['w1']*100:.0f}%）
 - PCP隱含：{fmt_or_dash(analysis['impliedPrice'])}（權重 {weights['w2']*100:.0f}%）
 - OI重心：{fmt_or_dash(analysis['oiCenter'])}（權重 {weights['w3']*100:.0f}%）
@@ -891,6 +922,7 @@ Ensemble 綜合預測：{fmt_or_dash(ens)}
                 "hb": hb,
                 "ns": night_implied,
                 "ens": ens,
+                "main": main,
                 "bn": js_round(baseline) if baseline is not None else None,
             },
             "actual": None,
@@ -1027,6 +1059,9 @@ def closing_report(max_retries=1, retry_interval_sec=0):
 
     pred = pending["pred"]
     errs = {k: (pred[k] - settle_price if pred.get(k) is not None else None) for k in ["mp", "pcp", "oi", "vw", "hb", "ns", "ens", "bn"]}
+    # 2026-12-09 之前存的預測沒有 main，當時的主預測就是 Ensemble
+    main = pred.get("main", pred.get("ens"))
+    errs["main"] = main - settle_price if main is not None else None
 
     history = load_history()
     record = {**pending, "actual": settle_price}
@@ -1044,6 +1079,8 @@ def closing_report(max_retries=1, retry_interval_sec=0):
     msg = f"""【TXO 結算日盤後播報】{today.strftime('%Y/%m/%d')}
 契約：{contract}　實際結算價：{settle_price:.0f}
 
+主預測：{fmt_or_dash(main)}　誤差 {fmt(errs['main'])}
+
 各方法誤差（預測 - 實際）：
 - Max Pain：{fmt(errs['mp'])}
 - PCP隱含：{fmt(errs['pcp'])}
@@ -1051,10 +1088,10 @@ def closing_report(max_retries=1, retry_interval_sec=0):
 - 成交量加權：{fmt(errs['vw'])}
 - 歷史偏誤修正：{fmt(errs['hb'])}
 - 夜盤隱含價：{fmt(errs['ns'])}
-- Ensemble：{fmt(errs['ens'])}
+- 六法 Ensemble：{fmt(errs['ens'])}
 - 簡單基準（台指期夜盤收盤）：{fmt(errs['bn'])}
 
-更新後權重：MP {new_weights['w1']*100:.0f}% / PCP {new_weights['w2']*100:.0f}% / OI {new_weights['w3']*100:.0f}% / 量加權 {new_weights['w4']*100:.0f}% / 偏誤修正 {new_weights['w5']*100:.0f}% / 夜盤 {new_weights['w6']*100:.0f}%
+六法 Ensemble 權重（參考）：MP {new_weights['w1']*100:.0f}% / PCP {new_weights['w2']*100:.0f}% / OI {new_weights['w3']*100:.0f}% / 量加權 {new_weights['w4']*100:.0f}% / 偏誤修正 {new_weights['w5']*100:.0f}% / 夜盤 {new_weights['w6']*100:.0f}%
 （{new_weights['source']}）
 
 【差異分析】
