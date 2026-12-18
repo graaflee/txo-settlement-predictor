@@ -690,7 +690,7 @@ def set_html_const(name, obj):
     return False
 
 
-def paper_signal_text(today_str, latest=False):
+def paper_signal_text(today_str, latest=False, skip_rules=()):
     """播報附的紙上追蹤段落（14:00、9:10 用當天的列；7:00 因為當天訊號 9:05 才算，latest=True 改附最新一筆）（只讀第一公式的 paper_track.csv）。
     訊號是今天 9:05 算好的；累計損益只含已結算的列，今天這筆要到下一個交易日早上才結算。
     讀不到檔或今天沒有列就回傳空字串，不影響播報。"""
@@ -719,6 +719,8 @@ def paper_signal_text(today_str, latest=False):
         names = [("1", "趨勢"), ("2", "夜盤殘差"), ("3", "雙確認"), ("0", "第一公式")]
         lines = []
         for k, label in names:
+            if k in skip_rules:
+                continue
             st = stats[k]
             sign = "+" if st["total"] >= 0 else "-"
             lines.append(f"- {label}：{word[int(float(row[f'r{k}']))]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
@@ -1037,7 +1039,8 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     contract_line = (f"{contract}（今天結算，用 {date_str} 資料計算）" if is_settlement_today
                       else f"{contract}（{expiry_date.strftime('%m/%d')} 結算，用 {date_str} 資料計算）")
 
-    paper_block = paper_signal_text(today.strftime('%Y/%m/%d'), latest=not use_today_csv)
+    paper_block = paper_signal_text(today.strftime('%Y/%m/%d'), latest=not use_today_csv,
+                                     skip_rules=("0",) if not use_today_csv else ())
     msg = f"""【TXO {session_label}播報】{today.strftime('%Y/%m/%d')}
 最近待結算契約：{contract_line}
 
