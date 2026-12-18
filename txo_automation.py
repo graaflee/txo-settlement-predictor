@@ -690,8 +690,8 @@ def set_html_const(name, obj):
     return False
 
 
-def paper_signal_text(today_str):
-    """14:00 播報附的紙上追蹤段落（只讀第一公式的 paper_track.csv）。
+def paper_signal_text(today_str, latest=False):
+    """播報附的紙上追蹤段落（14:00、9:10 用當天的列；7:00 因為當天訊號 9:05 才算，latest=True 改附最新一筆）（只讀第一公式的 paper_track.csv）。
     訊號是今天 9:05 算好的；累計損益只含已結算的列，今天這筆要到下一個交易日早上才結算。
     讀不到檔或今天沒有列就回傳空字串，不影響播報。"""
     try:
@@ -700,9 +700,18 @@ def paper_signal_text(today_str):
             return ""
         iso = today_str.replace("/", "-")
         row = next((r for r in rows if r["date"] == iso), None)
+        stale = False
+        if row is None and latest:
+            past = [r for r in rows if r["date"] < iso and r["status"] != "skipped"]
+            row = past[-1] if past else None
+            stale = row is not None
         if row is None:
             return ""
-        head = f"紙上追蹤方向訊號（{today_str}，第一公式專案；回測無顯著優勢，僅供記錄）"
+        if stale:
+            head = (f"紙上追蹤方向訊號（最新一筆是 {row['date'].replace('-', '/')}，第一公式專案；回測無顯著優勢，僅供記錄）\n"
+                    f"※ 今天的訊號 9:05 才會算出，這封還沒有；下面是上一個交易日的訊號。")
+        else:
+            head = f"紙上追蹤方向訊號（{today_str}，第一公式專案；回測無顯著優勢，僅供記錄）"
         if row["status"] == "skipped":
             return f"\n{head}\n今天是月結算日，不記錄訊號。\n"
         stats = paper_stats(rows)
@@ -713,8 +722,9 @@ def paper_signal_text(today_str):
             st = stats[k]
             sign = "+" if st["total"] >= 0 else "-"
             lines.append(f"- {label}：{word[int(float(row[f'r{k}']))]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
-        return (f"\n{head}\n" + "\n".join(lines) +
-                "\n訊號用今天 9:00 進場價計算；累計只含已結算的前幾個交易日（1 口微台假設，已扣成本），今天這筆明天早上才結算。\n")
+        foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
+                + ("該筆要到下一個交易日早上才結算。" if stale or row["status"] == "pending" else "該筆已結算。"))
+        return f"\n{head}\n" + "\n".join(lines) + f"\n{foot}\n"
     except Exception as e:
         print(f"（紙上追蹤段落略過：{e}）")
         return ""
@@ -761,7 +771,7 @@ def midday_job():
 
 回測 369 個結算日：清晨預測平均誤差 194 點，9:00 更新後 158 點（每年都改善）。
 結算價以 13:30 為準，這只是依期貨漲跌更新的盤中參考。
-"""
+{paper_signal_text(today.replace('-', '/'))}"""
             print(msg)
             send_email(f"【盤中更新】TXO {pending['contract']} 預測 {upd:,}（清晨 {pred['ns']:,}）", msg)
             note = f" 9:10 更新預測 {upd}"
@@ -1027,7 +1037,7 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     contract_line = (f"{contract}（今天結算，用 {date_str} 資料計算）" if is_settlement_today
                       else f"{contract}（{expiry_date.strftime('%m/%d')} 結算，用 {date_str} 資料計算）")
 
-    paper_block = paper_signal_text(today.strftime('%Y/%m/%d')) if use_today_csv else ""
+    paper_block = paper_signal_text(today.strftime('%Y/%m/%d'), latest=not use_today_csv)
     msg = f"""【TXO {session_label}播報】{today.strftime('%Y/%m/%d')}
 最近待結算契約：{contract_line}
 
