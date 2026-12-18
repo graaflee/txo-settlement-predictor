@@ -690,6 +690,36 @@ def set_html_const(name, obj):
     return False
 
 
+def paper_signal_text(today_str):
+    """14:00 播報附的紙上追蹤段落（只讀第一公式的 paper_track.csv）。
+    訊號是今天 9:05 算好的；累計損益只含已結算的列，今天這筆要到下一個交易日早上才結算。
+    讀不到檔或今天沒有列就回傳空字串，不影響播報。"""
+    try:
+        rows = load_paper_rows()
+        if not rows:
+            return ""
+        iso = today_str.replace("/", "-")
+        row = next((r for r in rows if r["date"] == iso), None)
+        if row is None:
+            return ""
+        head = f"紙上追蹤方向訊號（{today_str}，第一公式專案；回測無顯著優勢，僅供記錄）"
+        if row["status"] == "skipped":
+            return f"\n{head}\n今天是月結算日，不記錄訊號。\n"
+        stats = paper_stats(rows)
+        word = {1: "做多", -1: "做空", 0: "不交易"}
+        names = [("1", "趨勢"), ("2", "夜盤殘差"), ("3", "雙確認"), ("0", "第一公式")]
+        lines = []
+        for k, label in names:
+            st = stats[k]
+            sign = "+" if st["total"] >= 0 else "-"
+            lines.append(f"- {label}：{word[int(float(row[f'r{k}']))]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
+        return (f"\n{head}\n" + "\n".join(lines) +
+                "\n訊號用今天 9:00 進場價計算；累計只含已結算的前幾個交易日（1 口微台假設，已扣成本），今天這筆明天早上才結算。\n")
+    except Exception as e:
+        print(f"（紙上追蹤段落略過：{e}）")
+        return ""
+
+
 def midday_job():
     """runner 在 9:10 以後執行：烘入方向訊號小卡；結算日再算 9:10 更新預測。
     今天的紙上追蹤列還沒出現（第一公式 9:05 才寄信）就回傳 False，runner 10 分鐘後重試。"""
@@ -997,6 +1027,7 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     contract_line = (f"{contract}（今天結算，用 {date_str} 資料計算）" if is_settlement_today
                       else f"{contract}（{expiry_date.strftime('%m/%d')} 結算，用 {date_str} 資料計算）")
 
+    paper_block = paper_signal_text(today.strftime('%Y/%m/%d')) if use_today_csv else ""
     msg = f"""【TXO {session_label}播報】{today.strftime('%Y/%m/%d')}
 最近待結算契約：{contract_line}
 
@@ -1012,7 +1043,7 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 - 簡單基準（台指期夜盤收盤，不納入 Ensemble）：{fmt_or_dash(js_round(baseline) if baseline is not None else None)}
 
 權重依據：{weights['source']}
-{broker_context}
+{broker_context}{paper_block}
 """
     print(msg)
     send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
