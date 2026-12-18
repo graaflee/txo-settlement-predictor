@@ -6,6 +6,8 @@ TXO 自動化常駐程式：Windows 登入後自動啟動（開機啟動資料�
   am      平日 07:00~13:30 之間，登入後第一次成功就好（預測更新；結算日會存 pending_prediction.json）
   pm      平日 14:00~18:00，每 10 分鐘試一次直到成功（日盤收盤 CSV 公布後才會成功）
   closing 平日 15:00~19:00，只有 pending_prediction.json 是今天的才跑，每 10 分鐘試一次直到記錄成功
+  mid     平日 09:10~13:30，讀第一公式的紙上追蹤檔：更新 dashboard 方向訊號小卡；結算日再寄 9:10 更新預測
+          （今天的紙上追蹤列還沒出現就每 10 分鐘重試）
   review  平日 09:00~18:00，新的一季開始後寄上一季的檢視報告（每季一次，寄過就直接結束）
 失敗（丟例外）時寄信通知，每個工作每天最多寄一次。
 """
@@ -31,6 +33,7 @@ WINDOWS = {
     "am": ((7, 0), (13, 30)),
     "pm": ((14, 0), (18, 0)),
     "closing": ((15, 0), (19, 0)),
+    "mid": ((9, 10), (13, 30)),
     "review": ((9, 0), (18, 0)),
 }
 
@@ -45,7 +48,7 @@ def due_jobs(now, state, pending_date):
         return []
     hm = (now.hour, now.minute)
     jobs = []
-    for name in ("am", "pm", "closing", "review"):
+    for name in ("am", "mid", "pm", "closing", "review"):
         start, end = WINDOWS[name]
         if state.get(name) or not (start <= hm < end):
             continue
@@ -103,7 +106,7 @@ def main():
     sys.path.insert(0, str(PROJECT_DIR))
     import txo_automation as ta
 
-    funcs = {"am": ta.predict_am, "pm": ta.predict_pm, "closing": ta.closing_report, "review": ta.quarterly_review}
+    funcs = {"am": ta.predict_am, "pm": ta.predict_pm, "closing": ta.closing_report, "review": ta.quarterly_review, "mid": ta.midday_job}
     last_try = {}
     log("runner 啟動")
 

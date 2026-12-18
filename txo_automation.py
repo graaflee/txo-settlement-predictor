@@ -38,6 +38,9 @@ HTML_FILE = PROJECT_DIR / "TXO結算價預測 (1).html"
 SHIOAJI_CONFIG_FILE = PROJECT_DIR / "shioaji_config.json"  # 不進 git，裡面存永豐 API Key/Secret
 INTRADAY_STATE_FILE = PROJECT_DIR / "intraday_pcp_state.json"  # 不進 git，只是拿來跟上次比對用的暫存值
 DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub Pages，網頁以 index.html 發布
+# 第一公式專案的紙上追蹤檔（只讀）：9:10 更新預測要用它記的 9:00 期貨價，dashboard 的方向訊號小卡也讀它
+PAPER_TRACK_FILE = Path.home() / "Documents" / "Claude基本功" / "first_formula_bot" / "paper_track.csv"
+TAIPEI = timezone(timedelta(hours=8))
 REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 不進 git，記錄寄過哪一季的檢視報告
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
@@ -638,6 +641,104 @@ def update_html_night_implied(night_map, date_str):
         print(f"（夜盤隱含價同步失敗，不影響預測本身：{e}）")
 
 
+# ============================================================
+# 9:10 更新預測 + 方向訊號小卡（2026-12-18）
+# ============================================================
+# 更新預測 = 清晨夜盤隱含價 + (9:00 期貨價 - 夜盤收盤價)。回測 369 個結算日：平均誤差 194 -> 158 點，每年都改善，
+# 公式沒有任何要調的參數。9:00 期貨價與夜盤收盤價都讀第一公式的紙上追蹤檔，不用另外登入永豐。
+# 方向訊號小卡只是顯示紙上追蹤的現況（第一公式專案的規則已凍結，回測沒有顯著優勢），不影響任何預測。
+
+PAPER_RULES = ["1", "2", "3", "0"]  # 趨勢、夜盤殘差、雙確認、第一公式（午後順勢不在小卡上）
+
+
+def paper_cost_points(price):
+    """跟 first_formula_bot/paper_track.py 的 cost_points 一致：1 口微台一次來回的成本（點）。
+    手續費單邊 10 元、期交稅十萬分之二（買賣各一次）、滑價每邊 1 點，微台每點 10 元。"""
+    return 2 * 10 / 10 + 2 * 0.00002 * price + 2 * 1.0
+
+
+def load_paper_rows():
+    if not PAPER_TRACK_FILE.exists():
+        return None
+    with open(PAPER_TRACK_FILE, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def paper_stats(rows):
+    """各規則已結算的筆數與累計損益（1 口微台、元、已扣成本），算法同 paper_track.rule_stats。"""
+    out = {}
+    for k in PAPER_RULES:
+        items = [(float(r[f"g{k}"]), float(r["px9"])) for r in rows
+                 if r["status"] == "settled" and r.get(f"g{k}", "") != ""]
+        out[k] = {"n": len(items),
+                  "total": round(sum(g - paper_cost_points(px) for g, px in items) * 10)}
+    return out
+
+
+def set_html_const(name, obj):
+    """把網頁裡 `const NAME = ...;` 那一行整行換成新的 JSON；找不到標記只印警告。"""
+    try:
+        lines = HTML_FILE.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(lines):
+            if line.startswith(f"const {name} = "):
+                lines[i] = f"const {name} = {json.dumps(obj, ensure_ascii=False)};"
+                HTML_FILE.write_text("\n".join(lines), encoding="utf-8")
+                return True
+        print(f"（網頁同步：找不到 {name} 標記，略過。）")
+    except Exception as e:
+        print(f"（網頁同步 {name} 失敗，不影響主流程：{e}）")
+    return False
+
+
+def midday_job():
+    """runner 在 9:10 以後執行：烘入方向訊號小卡；結算日再算 9:10 更新預測。
+    今天的紙上追蹤列還沒出現（第一公式 9:05 才寄信）就回傳 False，runner 10 分鐘後重試。"""
+    rows = load_paper_rows()
+    if rows is None:
+        print("（找不到第一公式的 paper_track.csv，略過方向訊號與 9:10 更新。）")
+        return True
+    today = datetime.now(TAIPEI).strftime("%Y-%m-%d")
+    row = next((r for r in rows if r["date"] == today), None)
+    if row is None:
+        print(f"（紙上追蹤還沒有 {today} 的列，稍後重試。）")
+        return False
+    sync_remote()
+    rows = load_paper_rows()  # sync 不會動它，但它是別的程式寫的，這裡再讀一次最新的
+    row = next(r for r in rows if r["date"] == today)
+
+    sig = {k: int(float(row[f"r{k}"])) for k in PAPER_RULES} if row["status"] != "skipped" else None
+    set_html_const("PAPER_SIGNALS", {"asof": today, "status": row["status"], "sig": sig, "stats": paper_stats(rows)})
+
+    note = ""
+    pending_file = PROJECT_DIR / "pending_prediction.json"
+    if pending_file.exists() and row["status"] != "skipped" and row.get("px9") and row.get("night_close"):
+        pending = json.loads(pending_file.read_text(encoding="utf-8"))
+        pred = pending["pred"]
+        if pending["date"] == today.replace("-", "/") and pred.get("ns") is not None and "upd9" not in pred:
+            px9, nc = float(row["px9"]), float(row["night_close"])
+            upd = js_round(pred["ns"] + (px9 - nc))
+            pred["upd9"] = upd
+            pending_file.write_text(json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
+            set_html_const("INTRADAY_UPDATE", {"date": today, "contract": pending["contract"], "value": upd,
+                                               "px9": px9, "night_close": nc})
+            shift = px9 - nc
+            msg = f"""【TXO 盤中更新】{today.replace('-', '/')} 9:10
+契約：{pending['contract']}（今天結算）
+
+更新預測：{upd}
+= 清晨夜盤隱含價 {pred['ns']} + (9:00 期貨價 {px9:.0f} - 夜盤收盤 {nc:.0f})
+  期貨從夜盤收盤到 9:00 {'漲' if shift > 0 else '跌' if shift < 0 else '平'} {abs(shift):.0f} 點，預測跟著平移 {upd - pred['ns']:+d} 點。
+
+回測 369 個結算日：清晨預測平均誤差 194 點，9:00 更新後 158 點（每年都改善）。
+結算價以 13:30 為準，這只是依期貨漲跌更新的盤中參考。
+"""
+            print(msg)
+            send_email(f"【盤中更新】TXO {pending['contract']} 預測 {upd:,}（清晨 {pred['ns']:,}）", msg)
+            note = f" 9:10 更新預測 {upd}"
+    git_commit_and_push(f"9:10 方向訊號與更新預測 {today}{note}")
+    return True
+
+
 def fetch_settlement_prices(year, month):
     """查詢台期所「臺指選擇權（TXO）最後結算價」表，回傳 {契約: 最後結算價}。
     這個表同時涵蓋週三(W系列)、週五(F系列，2025-06-27上市)、月選共 3 種結算契約，
@@ -1064,7 +1165,7 @@ def closing_report(max_retries=1, retry_interval_sec=0):
         return False
 
     pred = pending["pred"]
-    errs = {k: (pred[k] - settle_price if pred.get(k) is not None else None) for k in ["mp", "pcp", "oi", "vw", "hb", "ns", "ens", "bn"]}
+    errs = {k: (pred[k] - settle_price if pred.get(k) is not None else None) for k in ["mp", "pcp", "oi", "vw", "hb", "ns", "ens", "bn", "upd9"]}
     # 2026-12-09 之前存的預測沒有 main，當時的主預測就是 Ensemble
     main = pred.get("main", pred.get("ens"))
     errs["main"] = main - settle_price if main is not None else None
@@ -1082,6 +1183,7 @@ def closing_report(max_retries=1, retry_interval_sec=0):
     def fmt(v):
         return "—" if v is None else f"{v:+.0f}"
 
+    upd_line = f"- 9:10 更新預測（{pred['upd9']}）：{fmt(errs['upd9'])}\n" if pred.get("upd9") is not None else ""
     msg = f"""【TXO 結算日盤後播報】{today.strftime('%Y/%m/%d')}
 契約：{contract}　實際結算價：{settle_price:.0f}
 
@@ -1096,7 +1198,7 @@ def closing_report(max_retries=1, retry_interval_sec=0):
 - 夜盤隱含價：{fmt(errs['ns'])}
 - 六法 Ensemble：{fmt(errs['ens'])}
 - 簡單基準（台指期夜盤收盤）：{fmt(errs['bn'])}
-
+{upd_line}
 六法 Ensemble 權重（參考）：MP {new_weights['w1']*100:.0f}% / PCP {new_weights['w2']*100:.0f}% / OI {new_weights['w3']*100:.0f}% / 量加權 {new_weights['w4']*100:.0f}% / 偏誤修正 {new_weights['w5']*100:.0f}% / 夜盤 {new_weights['w6']*100:.0f}%
 （{new_weights['source']}）
 
@@ -1160,6 +1262,13 @@ def build_review(history, year, quarter):
             reasons.append(f"主預測（{m:.0f}）輸給六法 Ensemble（{e:.0f}）")
         verdict = "建議重評：" + "；".join(reasons) if reasons else "正常，主預測維持夜盤隱含價"
 
+    live = [(abs(r["pred"]["upd9"] - r["actual"]),
+             abs((r["pred"]["ns"] if r["pred"].get("ns") is not None else r["pred"]["ens"]) - r["actual"]))
+            for r in history if r.get("pred", {}).get("upd9") is not None and r.get("actual") is not None
+            and r["date"] <= end]
+    upd_line = (f"\n9:10 更新預測實際入帳 {len(live)} 筆：更新後 {sum(x[0] for x in live) / len(live):.0f}｜"
+                f"同樣這幾筆的清晨預測 {sum(x[1] for x in live) / len(live):.0f}（回測是 158 vs 194）\n"
+                if len(live) >= 5 else "")
     tag = "需重評" if reasons else ("年度重評" if quarter == 4 else "")
     subject = f"【TXO 季檢視{'｜' + tag if tag else ''}】{year} Q{quarter}"
     annual = "\n※ 第四季同時是年度重評時點：請找 Claude 做一次完整回放，決定要不要換方法。\n" if quarter == 4 else ""
@@ -1171,7 +1280,7 @@ def build_review(history, year, quarter):
 {line(f'近 {REVIEW_WINDOW} 筆（判斷依據）', recent)}
 {line('近 100 筆', rows[-100:])}
 
-近 {REVIEW_WINDOW} 筆裡有 {sum(x[1] for x in recent)} 筆是事後回補重建的紀錄。
+{upd_line}近 {REVIEW_WINDOW} 筆裡有 {sum(x[1] for x in recent)} 筆是事後回補重建的紀錄。
 誤差大小跟著行情波動走，請看彼此的相對值，不要跟前幾季的點數比。
 自動檢查不到的情況：結算或夜盤制度改變、資料來源異常，遇到時不必等下一季。
 """
@@ -1207,9 +1316,11 @@ if __name__ == "__main__":
         closing_report()
     elif mode == "intraday_pcp":
         intraday_pcp_check()
+    elif mode == "midday":  # 手動補跑 9:10 的方向訊號與更新預測
+        midday_job()
     elif mode == "review":  # 只預覽目前這一季的檢視報告，不寄信、不記錄
         today = datetime.now()
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp|review]")
+        print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp|review|midday]")
         sys.exit(1)
