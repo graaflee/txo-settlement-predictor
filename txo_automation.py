@@ -278,7 +278,7 @@ def intraday_pcp_check():
         print(f"（找不到 shioaji_guard，為避免違反出差規定，略過盤中PCP檢查：{e}）")
         return
 
-    today = datetime.now(timezone(timedelta(hours=8)))  # 台灣時間；電腦在國外時網頁的「今天」判斷才對得上
+    today = datetime.now(TAIPEI)  # 台灣時間；電腦在國外時網頁的「今天」判斷才對得上
     # 結算日 13:30 之後，當天到期的契約已經結算，改查下一個
     first_day = today.date() + timedelta(days=1 if (today.hour, today.minute) >= (13, 30) else 0)
     try:
@@ -972,7 +972,7 @@ def fetch_latest_csv(start_date, max_back_days=5):
 
 def generate_prediction_report(session_label, use_today_csv, save_pending):
     sync_remote()
-    today = datetime.now()
+    today = datetime.now(TAIPEI)
 
     if use_today_csv:
         date_str = today.strftime("%Y/%m/%d")
@@ -1028,12 +1028,15 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     if baseline is not None:
         update_html_baseline(js_round(baseline), today.strftime("%Y/%m/%d"))
 
-    night_line = "（無夜盤資料可算隱含價，可能夜盤成交清淡）"
-    if night_implied is not None and analysis["impliedPrice"] is not None:
+    if night_implied is None:
+        night_line = "（無夜盤資料可算隱含價，可能夜盤成交清淡）"
+    elif analysis["impliedPrice"] is not None:
         chg = night_implied - analysis["impliedPrice"]
         direction = "漲" if chg > 0 else ("跌" if chg < 0 else "平")
         night_line = (f"夜盤隱含價比日盤 PCP隱含價 "
                       f"{analysis['impliedPrice']} {direction} {abs(chg):.0f} 點")
+    else:
+        night_line = ""
 
     broker_context = format_broker_context(get_broker_context(date_str))
     contract_line = (f"{contract}（今天結算，用 {date_str} 資料計算）" if is_settlement_today
@@ -1052,7 +1055,7 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 - OI重心：{fmt_or_dash(analysis['oiCenter'])}（權重 {weights['w3']*100:.0f}%）
 - 成交量加權：{fmt_or_dash(analysis['volCenter'])}（權重 {weights['w4']*100:.0f}%）
 - 歷史偏誤修正：{fmt_or_dash(hb)}（權重 {weights['w5']*100:.0f}%）
-- 夜盤隱含價：{fmt_or_dash(night_implied)}（權重 {weights['w6']*100:.0f}%）{'　' + night_line if night_implied is not None else ''}
+- 夜盤隱含價：{fmt_or_dash(night_implied)}（權重 {weights['w6']*100:.0f}%）{'　' + night_line if night_line else ''}
 - 簡單基準（台指期夜盤收盤，不納入 Ensemble）：{fmt_or_dash(js_round(baseline) if baseline is not None else None)}
 
 權重依據：{weights['source']}
@@ -1183,7 +1186,7 @@ def closing_report(max_retries=1, retry_interval_sec=0):
     if not pending_file.exists():
         # 可能是同一天稍早已經成功執行過（pending 用完會被刪除），檢查歷史檔避免誤判成失敗
         history = load_history()
-        today_str = datetime.now().strftime("%Y/%m/%d")
+        today_str = datetime.now(TAIPEI).strftime("%Y/%m/%d")
         if any(r["date"] == today_str and r.get("actual") is not None for r in history):
             print(f"今天（{today_str}）的盤後結算已經記錄過了，不用重複執行。")
             return True
@@ -1193,7 +1196,7 @@ def closing_report(max_retries=1, retry_interval_sec=0):
 
     pending = json.loads(pending_file.read_text(encoding="utf-8"))
     contract = pending["contract"]
-    today = datetime.now()
+    today = datetime.now(TAIPEI)
 
     settle_price = None
     for attempt in range(max_retries):
@@ -1333,7 +1336,7 @@ def build_review(history, year, quarter):
 
 def quarterly_review():
     """新的一季開始後寄上一季的檢視報告，每季一次。寄失敗回傳 False（runner 稍後重試）。"""
-    year, quarter = previous_quarter(datetime.now(timezone(timedelta(hours=8))))
+    year, quarter = previous_quarter(datetime.now(TAIPEI))
     label = f"{year}Q{quarter}"
     try:
         sent = json.loads(REVIEW_STATE_FILE.read_text(encoding="utf-8")).get("last", "")
@@ -1363,7 +1366,7 @@ if __name__ == "__main__":
     elif mode == "midday":  # 手動補跑 9:10 的方向訊號與更新預測
         midday_job()
     elif mode == "review":  # 只預覽目前這一季的檢視報告，不寄信、不記錄
-        today = datetime.now()
+        today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
         print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp|review|midday]")

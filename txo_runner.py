@@ -59,7 +59,7 @@ def due_jobs(now, state, pending_date):
 
 
 def log(msg):
-    print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+    print(f"{datetime.now(TAIPEI):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
 
 
 def load_state(today):
