@@ -1282,10 +1282,12 @@ def build_review(history, year, quarter):
     for r in history:
         p = r.get("pred", {})
         main = p["ns"] if p.get("ns") is not None else p.get("ens")  # 主預測的規則
-        if r.get("actual") is None or r["date"] > end or None in (main, p.get("bn"), p.get("ens")):
+        act = r.get("actual")
+        if not act or r["date"] > end or None in (main, p.get("bn"), p.get("ens")):
             continue
-        rows.append((r["date"], bool(r.get("backfilled")),
-                     abs(main - r["actual"]), abs(p["bn"] - r["actual"]), abs(p["ens"] - r["actual"])))
+        em, eb, ee = abs(main - act), abs(p["bn"] - act), abs(p["ens"] - act)
+        rows.append((r["date"], bool(r.get("backfilled")), em, eb, ee,
+                     em / act * 100, eb / act * 100, ee / act * 100))
 
     def mae(part):
         return [sum(x[i] for x in part) / len(part) for i in (2, 3, 4)]
@@ -1294,8 +1296,9 @@ def build_review(history, year, quarter):
         if not part:
             return f"- {label}：沒有紀錄"
         m, b, e = mae(part)
+        mp, bp, ep = [sum(x[i] for x in part) / len(part) for i in (5, 6, 7)]
         return (f"- {label}（{len(part)} 筆，{part[0][0]}~{part[-1][0]}）："
-                f"主預測 {m:.0f}｜簡單基準 {b:.0f}｜六法 {e:.0f}｜主預測÷基準 {m / b:.2f}")
+                f"主預測 {m:.0f} ({mp:.2f}%)｜簡單基準 {b:.0f} ({bp:.2f}%)｜六法 {e:.0f} ({ep:.2f}%)｜主預測÷基準 {m / b:.2f}")
 
     recent = rows[-REVIEW_WINDOW:]
     reasons = []
@@ -1310,11 +1313,13 @@ def build_review(history, year, quarter):
         verdict = "建議重評：" + "；".join(reasons) if reasons else "正常，主預測維持夜盤隱含價"
 
     live = [(abs(r["pred"]["upd9"] - r["actual"]),
-             abs((r["pred"]["ns"] if r["pred"].get("ns") is not None else r["pred"]["ens"]) - r["actual"]))
-            for r in history if r.get("pred", {}).get("upd9") is not None and r.get("actual") is not None
+             abs((r["pred"]["ns"] if r["pred"].get("ns") is not None else r["pred"]["ens"]) - r["actual"]),
+             r["actual"])
+            for r in history if r.get("pred", {}).get("upd9") is not None and r.get("actual")
             and r["date"] <= end]
-    upd_line = (f"\n9:10 更新預測實際入帳 {len(live)} 筆：更新後 {sum(x[0] for x in live) / len(live):.0f}｜"
-                f"同樣這幾筆的清晨預測 {sum(x[1] for x in live) / len(live):.0f}（回測是 158 vs 194）\n"
+    upd_line = (f"\n9:10 更新預測實際入帳 {len(live)} 筆："
+                f"更新後 {sum(x[0] for x in live) / len(live):.0f} ({sum(x[0] / x[2] * 100 for x in live) / len(live):.2f}%)｜"
+                f"同樣這幾筆的清晨預測 {sum(x[1] for x in live) / len(live):.0f} ({sum(x[1] / x[2] * 100 for x in live) / len(live):.2f}%)（回測是 158 vs 194）\n"
                 if len(live) >= 5 else "")
     tag = "需重評" if reasons else ("年度重評" if quarter == 4 else "")
     subject = f"【TXO 季檢視{'｜' + tag if tag else ''}】{year} Q{quarter}"
@@ -1322,7 +1327,7 @@ def build_review(history, year, quarter):
     body = f"""【TXO 季檢視】{year} Q{quarter}
 結論：{verdict}
 {annual}
-平均誤差（點，越小越好）
+平均誤差（點 / MAPE%，越小越好）
 {line('本季', [x for x in rows if x[0] >= start])}
 {line(f'近 {REVIEW_WINDOW} 筆（判斷依據）', recent)}
 {line('近 100 筆', rows[-100:])}
