@@ -17,6 +17,7 @@ predict_am/predict_pm 都會找「最近一個還沒結算的契約」播報，�
 對應 HTML 裡的 analyzeContract() / computeWeights() / computeEnsemble() / computeHistoricalBias()。
 """
 
+import os
 import sys
 import json
 import csv
@@ -42,6 +43,13 @@ DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub
 PAPER_TRACK_FILE = Path.home() / "Documents" / "Claude基本功" / "first_formula_bot" / "paper_track.csv"
 TAIPEI = timezone(timedelta(hours=8))
 REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 不進 git，記錄寄過哪一季的檢視報告
+# 2026-12-21 雲端 am：07:00 播報改由 GitHub Actions 跑（筆電晚上會登出，runner 跟著停）。
+# am_done.json 進版控，記錄今天的 am 是誰寄的，雲端／筆電開跑前先 pull 再看，避免重複寄信。
+AM_DONE_FILE = PROJECT_DIR / "am_done.json"
+MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年
+IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
+DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
+GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -338,6 +346,9 @@ def intraday_pcp_check():
 def send_email(subject, body):
     """用 Gmail SMTP 寄一封通知信給自己，讓手機上的 Gmail app 推播出來。
     設定檔不存在或內容不完整時，只印出警告、不讓整支腳本因為寄信失敗而中斷。"""
+    if DRY_RUN:
+        print(f"（dry-run：不寄信。標題：{subject}）")
+        return False
     if not EMAIL_CONFIG_FILE.exists():
         print(f"（找不到 {EMAIL_CONFIG_FILE.name}，略過寄信。請照說明建立這個檔案。）")
         return False
@@ -352,7 +363,8 @@ def send_email(subject, body):
     msg["Subject"] = subject
     msg["From"] = from_email
     msg["To"] = to_email
-    msg.set_content(body + f"\n\nDashboard：{DASHBOARD_URL}")
+    msg.set_content(body + f"\n\nDashboard：{DASHBOARD_URL}"
+                    + ("\n（由雲端 GitHub Actions 寄出）" if IN_CLOUD else ""))
 
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
@@ -392,10 +404,20 @@ def git_commit_and_push(message):
     之後任何 git 操作要動到這兩個檔案，都至少有紀錄可以救回來。
     這一步失敗（沒網路、git 沒設定等）不影響主流程（此時播報跟寄信都已經做完了），但 push 不上去代表
     雲端 dashboard 停在舊資料，所以要寄信通知。"""
+    if DRY_RUN:
+        print(f"（dry-run：不 commit/push。原本的訊息：{message}）")
+        return
     try:
         shutil.copyfile(HTML_FILE, PROJECT_DIR / "index.html")
         subprocess.run(["git", "add", "TXO結算價預測 (1).html", "index.html", "backtest_history.json"],
                         cwd=PROJECT_DIR, check=True, capture_output=True, text=True, encoding="utf-8")
+        # 存在的就加入、已追蹤但被刪掉的（closing 消化完 pending）也要記下刪除；兩者皆非就略過，
+        # 不然 git add 會因為 pathspec 對不到檔案而整個失敗。
+        extras = [p for p in GIT_EXTRA_FILES
+                  if (PROJECT_DIR / p).exists() or git_run("ls-files", "--", p).stdout.strip()]
+        if extras:
+            subprocess.run(["git", "add", "-A", "--", *extras],
+                           cwd=PROJECT_DIR, check=True, capture_output=True, text=True, encoding="utf-8")
         commit = subprocess.run(["git", "commit", "-m", message],
                                  cwd=PROJECT_DIR, capture_output=True, text=True, encoding="utf-8")
         if commit.returncode != 0:
@@ -690,6 +712,46 @@ def set_html_const(name, obj):
     return False
 
 
+def read_html_const(name):
+    """讀網頁裡 `const NAME = {...};` 那一行的 JSON；找不到或解析失敗回傳 None。"""
+    try:
+        for line in HTML_FILE.read_text(encoding="utf-8").split("\n"):
+            if line.startswith(f"const {name} = "):
+                return json.loads(line[len(f"const {name} = "):].rstrip().rstrip(";"))
+    except Exception as e:
+        print(f"（讀網頁 {name} 失敗：{e}）")
+    return None
+
+
+def paper_text_from_html(today_str, skip_rules=()):
+    """雲端讀不到筆電上的 paper_track.csv 時，改用網頁裡 9:10 寫好的 PAPER_SIGNALS（已公開在 dashboard）
+    產生 7:00 的「最新一筆」段落。PAPER_SIGNALS 是 9:10 當下的訊號與累計，到隔天 7:00 之間 csv 裡
+    這四條規則的內容不會再變（結算在隔天 8:05），所以內容跟讀 csv 一樣。"""
+    ps = read_html_const("PAPER_SIGNALS")
+    if not ps or not ps.get("asof"):
+        return ""
+    asof = ps["asof"].replace("-", "/")
+    stale = asof < today_str
+    if stale:
+        head = (f"紙上追蹤方向訊號（最新一筆是 {asof}，第一公式專案；回測無顯著優勢，僅供記錄）\n"
+                f"※ 今天的訊號 9:05 才會算出，這封還沒有；下面是上一個交易日的訊號。")
+    else:
+        head = f"紙上追蹤方向訊號（{today_str}，第一公式專案；回測無顯著優勢，僅供記錄）"
+    if ps.get("status") == "skipped":
+        return f"\n{head}\n{asof if stale else '今天'} 是月結算日，不記錄訊號。\n"
+    word = {1: "做多", -1: "做空", 0: "不交易"}
+    lines = []
+    for k, label in [("1", "趨勢"), ("2", "夜盤殘差"), ("3", "雙確認"), ("0", "第一公式")]:
+        if k in skip_rules:
+            continue
+        st = ps["stats"][k]
+        sign = "+" if st["total"] >= 0 else "-"
+        lines.append(f"- {label}：{word[int(ps['sig'][k])]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
+    foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
+            + ("該筆要到下一個交易日早上才結算。" if stale or ps.get("status") == "pending" else "該筆已結算。"))
+    return f"\n{head}\n" + "\n".join(lines) + f"\n{foot}\n"
+
+
 def paper_signal_text(today_str, latest=False, skip_rules=()):
     """播報附的紙上追蹤段落（14:00、9:10 用當天的列；7:00 因為當天訊號 9:05 才算，latest=True 改附最新一筆）（只讀第一公式的 paper_track.csv）。
     訊號是今天 9:05 算好的；累計損益只含已結算的列，今天這筆要到下一個交易日早上才結算。
@@ -697,7 +759,7 @@ def paper_signal_text(today_str, latest=False, skip_rules=()):
     try:
         rows = load_paper_rows()
         if not rows:
-            return ""
+            return paper_text_from_html(today_str, skip_rules) if latest else ""
         iso = today_str.replace("/", "-")
         row = next((r for r in rows if r["date"] == iso), None)
         stale = False
@@ -1062,7 +1124,9 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 {broker_context}{paper_block}
 """
     print(msg)
-    send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
+    sent = send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
+    if save_pending and sent:  # 只有 am 會走到這裡；信真的寄出才記，寄失敗就留給另一邊補寄
+        mark_am_done(today)
 
     if is_settlement_today and save_pending:
         pending = {
@@ -1087,6 +1151,56 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 
     git_commit_and_push(f"{session_label} {today.strftime('%Y/%m/%d')} {contract}")
     return True
+
+
+def is_market_holiday(day):
+    """週末或 market_holidays.json 列的休市日回傳 True。檔案讀不到就只看週末（寧可多跑不要漏跑）。"""
+    if day.weekday() >= 5:
+        return True
+    try:
+        data = json.loads(MARKET_HOLIDAYS_FILE.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"（讀不到 {MARKET_HOLIDAYS_FILE.name}，只用週末判斷：{e}）")
+        return False
+    year = str(day.year)
+    if year not in data:
+        print(f"（{MARKET_HOLIDAYS_FILE.name} 還沒有 {year} 年的休市日，請照證交所公告補上）")
+        return False
+    return day.strftime("%Y-%m-%d") in data[year]
+
+
+def am_done_today(day):
+    """am_done.json 記的是今天就回傳記錄（dict），否則 None。"""
+    try:
+        rec = json.loads(AM_DONE_FILE.read_text(encoding="utf-8"))
+        return rec if rec.get("date") == day.strftime("%Y/%m/%d") else None
+    except Exception:
+        return None
+
+
+def mark_am_done(day):
+    if DRY_RUN:
+        print("（dry-run：不寫 am_done.json）")
+        return
+    AM_DONE_FILE.write_text(json.dumps({
+        "date": day.strftime("%Y/%m/%d"),
+        "by": "cloud" if IN_CLOUD else "laptop",
+        "at": datetime.now(TAIPEI).strftime("%Y-%m-%d %H:%M:%S"),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def predict_am_cloud():
+    """GitHub Actions 排程進入點：休市日或今天已經有人寄過 am 就直接結束（回傳 True 表示不用重試）。"""
+    today = datetime.now(TAIPEI)
+    if is_market_holiday(today):
+        print(f"{today:%Y/%m/%d} 休市，不跑 am。")
+        return True
+    sync_remote()
+    done = am_done_today(today)
+    if done:
+        print(f"今天的 am 已經由 {done.get('by')} 在 {done.get('at')} 寄出，略過。")
+        return True
+    return predict_am()
 
 
 def predict_am():
@@ -1362,6 +1476,8 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "predict_am":
         predict_am()
+    elif mode == "predict_am_cloud":  # GitHub Actions 用；失敗回傳非 0，讓 workflow 標紅並通知
+        sys.exit(0 if predict_am_cloud() else 1)
     elif mode == "predict_pm":
         predict_pm()
     elif mode == "closing":
@@ -1374,5 +1490,5 @@ if __name__ == "__main__":
         today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_pm|closing|intraday_pcp|review|midday]")
+        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|intraday_pcp|review|midday]")
         sys.exit(1)

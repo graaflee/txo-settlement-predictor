@@ -10,6 +10,8 @@ TXO 自動化常駐程式：Windows 登入後自動啟動（開機啟動資料�
           （今天的紙上追蹤列還沒出現就每 10 分鐘重試）
   review  平日 09:00~18:00，新的一季開始後寄上一季的檢視報告（每季一次，寄過就直接結束）
 失敗（丟例外）時寄信通知，每個工作每天最多寄一次。
+2026-12-21 起：am 平常由 GitHub Actions 在 07:00 寄（.github/workflows/am-cloud.yml），這裡先 pull、
+看 am_done.json 是今天就略過，雲端沒寄成才自己補跑。market_holidays.json 列的休市日整天不跑。
 """
 
 import sys
@@ -42,9 +44,9 @@ WINDOWS = {
 TAIPEI = timezone(timedelta(hours=8))
 
 
-def due_jobs(now, state, pending_date):
-    """回傳此刻該執行的工作名稱清單（純函式，方便測試）。"""
-    if now.weekday() >= 5:
+def due_jobs(now, state, pending_date, holiday=False):
+    """回傳此刻該執行的工作名稱清單（純函式，方便測試）。holiday：今天是否休市（market_holidays.json）。"""
+    if now.weekday() >= 5 or holiday:
         return []
     hm = (now.hour, now.minute)
     jobs = []
@@ -110,13 +112,29 @@ def main():
     last_try = {}
     log("runner 啟動")
 
+    holiday_cache = {}
     while True:
         now = datetime.now(TAIPEI)
-        state = load_state(now.strftime("%Y/%m/%d"))
-        for name in due_jobs(now, state, read_pending_date()):
+        today = now.strftime("%Y/%m/%d")
+        state = load_state(today)
+        if today not in holiday_cache:
+            holiday_cache[today] = ta.is_market_holiday(now)
+            if holiday_cache[today] and now.weekday() < 5:
+                log("今天休市，不跑任何工作")
+        for name in due_jobs(now, state, read_pending_date(), holiday_cache[today]):
             if time.time() - last_try.get(name, 0) < RETRY_SEC:
                 continue
             last_try[name] = time.time()
+            if name == "am":
+                # 07:00 的 am 平常由 GitHub Actions 寄（雲端 am）；先拉遠端，今天已經寄過就只標記完成。
+                # 拉下來的同時也拿到雲端寫的 pending_prediction.json，後面的 mid / closing 才讀得到。
+                ta.sync_remote()
+                done = ta.am_done_today(now)
+                if done:
+                    state[name] = True
+                    save_state(state)
+                    log(f"am 已由 {done.get('by')} 在 {done.get('at')} 寄出，略過")
+                    continue
             log(f"執行 {name}")
             try:
                 ok = funcs[name]()

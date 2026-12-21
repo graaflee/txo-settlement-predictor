@@ -1,0 +1,80 @@
+# 雲端 am：07:00 的【TXO 盤後收盤播報】改由 GitHub Actions 寄（筆電晚上會登出，runner 跟著停）。
+# 設計見 雲端am設計.md。筆電 runner 仍是備援：雲端沒寄成（am_done.json 不是今天），登入後照舊補跑。
+# 需要的 secrets：EMAIL_FROM、EMAIL_APP_PASSWORD、EMAIL_TO（跟筆電 email_config.json 相同）。
+name: am-cloud
+
+on:
+  schedule:
+    # UTC 週日到週四 23:00 / 23:30 = 台北週一到週五 07:00 / 07:30。
+    # 排兩次是因為 GitHub 排程會延遲、偶爾整個跳過；第二次看到 am_done.json 已是今天就直接結束。
+    - cron: "0 23 * * 0-4"
+    - cron: "30 23 * * 0-4"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只印出信件內文：不寄信、不 push、不寫 am_done.json"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # push 網頁快照、pending_prediction.json、am_done.json
+  pages: write      # push 後請 GitHub Pages 重建
+
+concurrency:
+  group: am-cloud
+  cancel-in-progress: false
+
+jobs:
+  am:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Taipei
+      TXO_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Git identity and upstream
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git branch --set-upstream-to=origin/master master
+
+      - name: Write email config from secrets
+        if: env.TXO_DRY_RUN != '1'
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: |
+          if [ -z "$EMAIL_FROM" ] || [ -z "$EMAIL_APP_PASSWORD" ] || [ -z "$EMAIL_TO" ]; then
+            echo "::error::缺少 EMAIL_FROM / EMAIL_APP_PASSWORD / EMAIL_TO secrets，不跑 am（筆電登入後會補跑）"
+            exit 1
+          fi
+          python - <<'EOF'
+          import json, os
+          cfg = {k: os.environ[v] for k, v in
+                 [("from_email", "EMAIL_FROM"), ("app_password", "EMAIL_APP_PASSWORD"), ("to_email", "EMAIL_TO")]}
+          with open("email_config.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f)
+          EOF
+
+      - name: Run am
+        run: python txo_automation.py predict_am_cloud
+
+      - name: Request GitHub Pages rebuild
+        if: env.TXO_DRY_RUN != '1'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds" --silent && echo "已要求 Pages 重建"
+
+      - name: Remove email config
+        if: always()
+        run: rm -f email_config.json
