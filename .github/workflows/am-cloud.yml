@@ -18,7 +18,7 @@ on:
 
 permissions:
   contents: write   # push 網頁快照、pending_prediction.json、am_done.json
-  pages: write      # push 後請 GitHub Pages 重建
+  # GitHub Pages 會因 bot 的 push 自動重建（2026-12-21 實測）；另外再手動要求重建反而讓先觸發的那次被取代、標成 errored。
 
 concurrency:
   group: am-cloud
@@ -67,13 +67,6 @@ jobs:
 
       - name: Run am
         run: python txo_automation.py predict_am_cloud
-
-      - name: Request GitHub Pages rebuild
-        if: env.TXO_DRY_RUN != '1'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/${{ github.repository }}/pages/builds" --silent && echo "已要求 Pages 重建"
 
       - name: Remove email config
         if: always()
