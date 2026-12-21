@@ -467,12 +467,19 @@ HEADERS = {"User-Agent": "Mozilla/5.0", "Content-Type": "application/x-www-form-
 # 資料下載與解析
 # ============================================================
 
-def http_post(url, fields):
+def http_post(url, fields, attempts=3):
+    """2026-12-21 雲端 dry-run 時台期所期貨 CSV 讀取逾時一次（同一支程式幾分鐘前 0.3 秒就回來），
+    所以逾時／連線錯誤時隔幾秒重試，最後一次仍失敗才把例外丟出去。"""
     data = parse.urlencode(fields).encode("utf-8")
-    req = request.Request(url, data=data, headers=HEADERS, method="POST")
-    with request.urlopen(req, timeout=30) as resp:
-        raw = resp.read()
-    return raw
+    for i in range(attempts):
+        try:
+            req = request.Request(url, data=data, headers=HEADERS, method="POST")
+            with request.urlopen(req, timeout=30) as resp:
+                return resp.read()
+        except OSError:  # 含 TimeoutError、URLError、連線被重設
+            if i == attempts - 1:
+                raise
+            time.sleep(5 * (i + 1))
 
 
 def fetch_txo_csv(date_str):
