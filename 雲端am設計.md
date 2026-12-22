@@ -10,7 +10,7 @@
 
 ## 整體流程
 ```
-07:00 / 07:30（台北）GitHub Actions 排程
+06:47 / 07:13 / 07:41（台北）GitHub Actions 排程
   └─ checkout → 今天休市？→ 是：結束
              → am_done.json 已是今天？→ 是：結束（筆電或前一次排程已寄）
              → 從 secrets 產生 email_config.json（只在執行環境，不進 git）
@@ -33,10 +33,10 @@
 | 4 | 券商報告摘要讀的是筆電的 broker-reports 資料夾 | 雲端讀不到，`get_broker_context` 本來就會回傳空值，信裡少這段而已 |
 | 5 | runner 只跳過週末，不認得國定假日（12/25、2027/1/1 都會空跑） | 新增 `market_holidays.json`（照證交所「市場開休市日期」整理，也包含「市場無交易，僅辦理結算交割」的日子）。雲端 am 和 runner 的 `due_jobs` 都先檢查；每年 12 月證交所公布隔年日程後要更新一次 |
 | 6 | 雲端用 GITHUB_TOKEN push 後，GitHub Pages 會不會重建 | 要實測（見測試步驟 3）。如果不會重建，改成 workflow 結束前呼叫 Pages 重建 API，或換成 fine-grained PAT |
-| 7 | GitHub 排程可能延遲，偶爾整個跳過 | 排兩次（07:00、07:30），由 `am_done.json` 擋重複；兩次都失敗時，筆電登入後照舊補跑 |
+| 7 | GitHub 排程可能延遲，偶爾整個跳過 | 排三次並避開整點/半點（06:47、07:13、07:41；2026-12-22 原本 07:00、07:30 兩次都沒觸發才改），由 `am_done.json` 擋重複；全部失敗時，筆電登入後照舊補跑（約 08:10） |
 
 ## 檔案變更
-- `.github/workflows/am-cloud.yml`（新增）：cron `0 23 * * 0-4`、`30 23 * * 0-4`（UTC 週日到週四 = 台北週一到週五），另外保留 workflow_dispatch 方便手動跑；`permissions: contents: write`；`concurrency` 設成同時只跑一份。
+- `.github/workflows/am-cloud.yml`（新增）：cron `47 22 * * 0-4`、`13 23 * * 0-4`、`41 23 * * 0-4`（UTC 週日到週四 = 台北週一到週五），另外保留 workflow_dispatch 方便手動跑；`permissions: contents: write`；`concurrency` 設成同時只跑一份。
 - `txo_automation.py`
   - `predict_am()` 成功後寫 `am_done.json`。
   - 新增 CLI `predict_am_cloud`：先做休市和 am_done 檢查，再呼叫 `predict_am()`。
@@ -60,7 +60,7 @@ repo 是公開的，但 secrets 有加密，執行記錄會自動遮蔽。workfl
 2. 手動觸發雲端 am，先加一個 dry-run 參數：不寄信、不 push，只印出信件內文，跟筆電同一天的輸出比對。
 3. 手動觸發一次真的寄信 + push：確認收到信、Pages 有更新、筆電 runner pull 後看到 am_done 會跳過。
 4. 找一個結算日（週三或週五）觀察：雲端寫 pending → 筆電 9:10 盤中更新 → 15:00 closing 都正常。
-5. 跑一週後檢查排程實際延遲，再決定要不要保留 07:30 那次。
+5. 跑一週後檢查排程實際延遲，再決定三次排程要不要減少。
 
 ## 待決定
 - 休市日要完全不寄，還是寄一封短短的「今天休市」？（建議不寄）
