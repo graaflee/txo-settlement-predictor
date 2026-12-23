@@ -1,0 +1,75 @@
+# 雲端下午播報：14:00 的【TXO 早盤收盤播報】（pm），結算日再加 15:00 的【TXO 盤後播報】（closing）。
+# 每 10 分鐘試一次直到寄出。筆電 runner 是備援：15:30 起看 afternoon_done.json，今天沒寄出才自己跑。
+# 需要的 secrets 跟 am-cloud 相同。
+name: afternoon-cloud
+
+on:
+  # 主要觸發：Claude 雲端排程準時更新 cloud_trigger/afternoon.txt 並 push。
+  # GitHub 自己的 schedule 在這個 repo 從 2026-12-21 起一次都沒觸發過（平台端會延遲或整個丟掉），只留作備用。
+  push:
+    branches: [master]
+    paths: ["cloud_trigger/afternoon.txt"]
+  schedule:
+    - cron: "7 6 * * 1-5"   # 台北 14:07
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只印出信件內文：不寄信、不 push、不寫 afternoon_done.json"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # push 網頁快照、pending_prediction.json、afternoon_done.json
+  # GitHub Pages 會因 bot 的 push 自動重建（2026-12-21 實測）；另外再手動要求重建反而讓先觸發的那次被取代、標成 errored。
+
+concurrency:
+  group: afternoon-cloud
+  cancel-in-progress: false
+
+jobs:
+  afternoon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330   # 14:00 等到最晚 19:00
+    env:
+      TZ: Asia/Taipei
+      TXO_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Git identity and upstream
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git branch --set-upstream-to=origin/master master
+
+      - name: Write email config from secrets
+        if: env.TXO_DRY_RUN != '1'
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: |
+          if [ -z "$EMAIL_FROM" ] || [ -z "$EMAIL_APP_PASSWORD" ] || [ -z "$EMAIL_TO" ]; then
+            echo "::error::缺少 EMAIL_FROM / EMAIL_APP_PASSWORD / EMAIL_TO secrets，不跑下午播報（筆電 15:30 起會補跑）"
+            exit 1
+          fi
+          python - <<'EOF'
+          import json, os
+          cfg = {k: os.environ[v] for k, v in
+                 [("from_email", "EMAIL_FROM"), ("app_password", "EMAIL_APP_PASSWORD"), ("to_email", "EMAIL_TO")]}
+          with open("email_config.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f)
+          EOF
+
+      - name: Run afternoon
+        run: python -u txo_automation.py afternoon_cloud
+
+      - name: Remove email config
+        if: always()
+        run: rm -f email_config.json

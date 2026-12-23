@@ -65,3 +65,10 @@ repo 是公開的，但 secrets 有加密，執行記錄會自動遮蔽。workfl
 ## 待決定
 - 休市日要完全不寄，還是寄一封短短的「今天休市」？（建議不寄）
 - 雲端版信件要不要在結尾註明「由雲端寄出」，方便分辨來源？（建議要）
+
+## 2026-12-23 更新：觸發方式與下午播報
+- GitHub 自己的 schedule 從 12/21 到 12/23 一次都沒觸發，屬於平台端問題。改由 Claude 雲端排程準時 push `cloud_trigger/am.txt`、`cloud_trigger/afternoon.txt` 來啟動 workflow，schedule 留作備用。
+- pm、closing 也搬上雲端（`afternoon-cloud.yml`）：14:00 起每 10 分鐘試一次，結算日 15:00 起再試 closing。誰寄出的記在 `afternoon_done.json`，信真的寄出才寫。
+- 筆電 runner 改當備援：am 07:30 起、pm 和 closing 15:30 起，先 pull 看完成標記，今天沒寄出才自己跑。mid、review 仍只在筆電。
+- 結算已記錄但信沒寄出時，另一邊會補寄，不會重複記錄。
+- 雲端讀不到券商報告資料夾，信裡會少「當天券商報告參考」這段。

@@ -4,6 +4,11 @@
 name: am-cloud
 
 on:
+  # 主要觸發：Claude 雲端排程準時更新 cloud_trigger/am.txt 並 push。
+  # GitHub 自己的 schedule 在這個 repo 從 2026-12-21 起一次都沒觸發過（平台端會延遲或整個丟掉），只留作備用。
+  push:
+    branches: [master]
+    paths: ["cloud_trigger/am.txt"]
   schedule:
     # UTC 週日到週四 22:47 / 23:13 / 23:41 = 台北週一到週五 06:47 / 07:13 / 07:41。
     # 排三次、避開整點和半點：GitHub 排程會延遲、偶爾整個跳過，整點/半點最容易被丟

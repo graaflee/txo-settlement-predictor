@@ -46,10 +46,13 @@ REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 不進 git，記錄寄�
 # 2026-12-21 雲端 am：07:00 播報改由 GitHub Actions 跑（筆電晚上會登出，runner 跟著停）。
 # am_done.json 進版控，記錄今天的 am 是誰寄的，雲端／筆電開跑前先 pull 再看，避免重複寄信。
 AM_DONE_FILE = PROJECT_DIR / "am_done.json"
+# 2026-12-23 雲端 afternoon：日盤收盤（pm）、盤後結算（closing）也改由 GitHub Actions 先跑，誰寄出的記在這裡。
+AFTERNOON_DONE_FILE = PROJECT_DIR / "afternoon_done.json"
+AFTERNOON_CLOUD_FROM = "2026/12/24"  # 12/23 結算日仍由筆電舊版 runner 做，隔天登入載入新版後才由雲端接手
 MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年
 IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
 DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
-GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
+GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -766,7 +769,11 @@ def paper_signal_text(today_str, latest=False, skip_rules=()):
     try:
         rows = load_paper_rows()
         if not rows:
-            return paper_text_from_html(today_str, skip_rules) if latest else ""
+            # 14:00 只能附今天的訊號：網頁上那筆不是今天（筆電 9:10 沒跑）就不附
+            asof = (read_html_const("PAPER_SIGNALS") or {}).get("asof")
+            if not latest and asof != today_str.replace("/", "-"):
+                return ""
+            return paper_text_from_html(today_str, skip_rules)
         iso = today_str.replace("/", "-")
         row = next((r for r in rows if r["date"] == iso), None)
         stale = False
@@ -1134,6 +1141,8 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     sent = send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
     if save_pending and sent:  # 只有 am 會走到這裡；信真的寄出才記，寄失敗就留給另一邊補寄
         mark_am_done(today)
+    if use_today_csv and sent:
+        mark_job_done("pm", today)
 
     if is_settlement_today and save_pending:
         pending = {
@@ -1194,6 +1203,91 @@ def mark_am_done(day):
         "by": "cloud" if IN_CLOUD else "laptop",
         "at": datetime.now(TAIPEI).strftime("%Y-%m-%d %H:%M:%S"),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def job_done_today(name, day):
+    """am / pm / closing 今天是否已經有人寄出；有就回傳記錄（dict），否則 None。"""
+    if name == "am":
+        return am_done_today(day)
+    try:
+        rec = json.loads(AFTERNOON_DONE_FILE.read_text(encoding="utf-8")).get(name) or {}
+        return rec if rec.get("date") == day.strftime("%Y/%m/%d") else None
+    except Exception:
+        return None
+
+
+def mark_job_done(name, day):
+    """記下今天的 pm / closing 已寄出（只在信真的寄出後呼叫）。"""
+    if DRY_RUN:
+        print(f"（dry-run：不寫 {AFTERNOON_DONE_FILE.name}）")
+        return
+    try:
+        data = json.loads(AFTERNOON_DONE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    data[name] = {
+        "date": day.strftime("%Y/%m/%d"),
+        "by": "cloud" if IN_CLOUD else "laptop",
+        "at": datetime.now(TAIPEI).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    AFTERNOON_DONE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def settlement_date():
+    """今天需要做 closing 就回傳今天的日期字串，否則回傳 pending 裡的日期或 None。
+    結算已記錄（pending 已刪）也算需要：信可能還沒寄出，由 job_done_today 判斷要不要補寄。"""
+    today_str = datetime.now(TAIPEI).strftime("%Y/%m/%d")
+    if any(r["date"] == today_str and r.get("actual") is not None for r in load_history()):
+        return today_str
+    try:
+        return json.loads((PROJECT_DIR / "pending_prediction.json").read_text(encoding="utf-8")).get("date")
+    except Exception:
+        return None
+
+
+def afternoon_cloud(sleep_sec=600):
+    """GitHub Actions 進入點：14:00 起每 10 分鐘試 pm，結算日 15:00 起再試 closing，都寄出就結束。
+    提早觸發（13:50 前）或休市直接結束。時間到還沒完成回傳 False，讓 workflow 標紅；筆電 15:30 起會接手。"""
+    now = datetime.now(TAIPEI)
+    if is_market_holiday(now):
+        print(f"{now:%Y/%m/%d} 休市，不跑下午播報。")
+        return True
+    if now.strftime("%Y/%m/%d") < AFTERNOON_CLOUD_FROM and not DRY_RUN:
+        print(f"雲端下午播報從 {AFTERNOON_CLOUD_FROM} 開始，今天仍由筆電做。")
+        return True
+    if (now.hour, now.minute) < (13, 50) and not DRY_RUN:
+        print("還沒到 13:50，不跑下午播報。")
+        return True
+    while True:
+        sync_remote()
+        now = datetime.now(TAIPEI)
+        hm, today_str = (now.hour, now.minute), now.strftime("%Y/%m/%d")
+        jobs = [("pm", predict_pm, (14, 0), (18, 0))]
+        if settlement_date() == today_str:
+            jobs.append(("closing", closing_report, (15, 0), (19, 0)))
+        waiting, missed = [], []
+        for name, func, start, end in jobs:
+            done = job_done_today(name, now)
+            if done:
+                print(f"今天的 {name} 已經由 {done.get('by')} 在 {done.get('at')} 寄出。")
+                continue
+            if hm >= end:
+                missed.append(name)
+                continue
+            if hm >= start:
+                try:
+                    func()
+                except Exception as e:
+                    print(f"{name} 發生例外，稍後重試：{e!r}")
+                if DRY_RUN or job_done_today(name, now):
+                    continue
+            waiting.append(name)
+        if DRY_RUN or not waiting:
+            if missed:
+                print(f"::error::時間窗已過仍未寄出：{missed}")
+            return not missed
+        print(f"等待中：{waiting}，{sleep_sec} 秒後再試。", flush=True)
+        time.sleep(sleep_sec)
 
 
 def predict_am_cloud():
@@ -1301,48 +1395,13 @@ def build_discrepancy_report(record, history, n=10):
 # 不適合裡面睡 1-2 小時），改成排程本身在收盤後那個時段設定多個觸發時間點（例如
 # 15:00 / 16:00 / 17:00），每次執行只試一次；已經記錄過的話會自動跳過，不會重複入帳。
 
-def closing_report(max_retries=1, retry_interval_sec=0):
-    sync_remote()
-    pending_file = PROJECT_DIR / "pending_prediction.json"
-    if not pending_file.exists():
-        # 可能是同一天稍早已經成功執行過（pending 用完會被刪除），檢查歷史檔避免誤判成失敗
-        history = load_history()
-        today_str = datetime.now(TAIPEI).strftime("%Y/%m/%d")
-        if any(r["date"] == today_str and r.get("actual") is not None for r in history):
-            print(f"今天（{today_str}）的盤後結算已經記錄過了，不用重複執行。")
-            return True
-        else:
-            print("找不到今天的早盤預測紀錄（pending_prediction.json），無法產生盤後播報。請確認早盤播報有先執行過、且有 commit/push 回 repo。")
-        return False
-
-    pending = json.loads(pending_file.read_text(encoding="utf-8"))
-    contract = pending["contract"]
-    today = datetime.now(TAIPEI)
-
-    settle_price = None
-    for attempt in range(max_retries):
-        prices = fetch_settlement_prices(today.year, today.month)
-        if contract in prices:
-            settle_price = prices[contract]
-            break
-        if attempt < max_retries - 1:
-            time.sleep(retry_interval_sec)
-
-    if settle_price is None:
-        print(f"今天（{contract}）的結算價目前還查不到，稍後排程會再試一次。如果到收盤後好幾個小時都還是這樣，可能要手動上台期所官網確認。")
-        return False
-
-    pred = pending["pred"]
+def send_closing_mail(record, history, today):
+    """產生並寄出結算信；寄成功才記 closing 已完成。history 要已包含 record。"""
+    pred, settle_price, contract = record["pred"], record["actual"], record["contract"]
     errs = {k: (pred[k] - settle_price if pred.get(k) is not None else None) for k in ["mp", "pcp", "oi", "vw", "hb", "ns", "ens", "bn", "upd9"]}
     # 2026-12-09 之前存的預測沒有 main，當時的主預測就是 Ensemble
     main = pred.get("main", pred.get("ens"))
     errs["main"] = main - settle_price if main is not None else None
-
-    history = load_history()
-    record = {**pending, "actual": settle_price}
-    history.append(record)
-    save_history(history)
-    sync_bt_history_to_html()
 
     new_weights = compute_weights(history)
     discrepancy = build_discrepancy_report(record, history)
@@ -1375,7 +1434,57 @@ def closing_report(max_retries=1, retry_interval_sec=0):
 {broker_context}
 """
     print(msg)
-    send_email(f"【TXO盤後播報】{contract} 結算 {settle_price:.0f}", msg)
+    sent = send_email(f"【TXO盤後播報】{contract} 結算 {settle_price:.0f}", msg)
+    if sent:
+        mark_job_done("closing", today)
+
+
+def closing_report(max_retries=1, retry_interval_sec=0):
+    sync_remote()
+    pending_file = PROJECT_DIR / "pending_prediction.json"
+    if not pending_file.exists():
+        # 可能是同一天稍早已經成功執行過（pending 用完會被刪除），檢查歷史檔避免誤判成失敗
+        history = load_history()
+        today_str = datetime.now(TAIPEI).strftime("%Y/%m/%d")
+        record = next((r for r in history if r["date"] == today_str and r.get("actual") is not None), None)
+        if record is not None:
+            now = datetime.now(TAIPEI)
+            if job_done_today("closing", now):
+                print(f"今天（{today_str}）的盤後結算已經記錄過了，不用重複執行。")
+                return True
+            # 結算記錄了但信沒寄出（寄信失敗，或記錄的那一邊沒有寄信設定）：只補寄信，不重複記錄
+            print(f"今天（{today_str}）的盤後結算已記錄，但信還沒寄出，補寄。")
+            send_closing_mail(record, history, now)
+            git_commit_and_push(f"盤後結算補寄信 {today_str}")
+            return True
+        else:
+            print("找不到今天的早盤預測紀錄（pending_prediction.json），無法產生盤後播報。請確認早盤播報有先執行過、且有 commit/push 回 repo。")
+        return False
+
+    pending = json.loads(pending_file.read_text(encoding="utf-8"))
+    contract = pending["contract"]
+    today = datetime.now(TAIPEI)
+
+    settle_price = None
+    for attempt in range(max_retries):
+        prices = fetch_settlement_prices(today.year, today.month)
+        if contract in prices:
+            settle_price = prices[contract]
+            break
+        if attempt < max_retries - 1:
+            time.sleep(retry_interval_sec)
+
+    if settle_price is None:
+        print(f"今天（{contract}）的結算價目前還查不到，稍後排程會再試一次。如果到收盤後好幾個小時都還是這樣，可能要手動上台期所官網確認。")
+        return False
+
+    history = load_history()
+    record = {**pending, "actual": settle_price}
+    history.append(record)
+    save_history(history)
+    sync_bt_history_to_html()
+
+    send_closing_mail(record, history, today)
     pending_file.unlink()
 
     git_commit_and_push(f"盤後結算 {record['date']} {contract} 實際{settle_price:.0f}")
@@ -1485,6 +1594,8 @@ if __name__ == "__main__":
         predict_am()
     elif mode == "predict_am_cloud":  # GitHub Actions 用；失敗回傳非 0，讓 workflow 標紅並通知
         sys.exit(0 if predict_am_cloud() else 1)
+    elif mode == "afternoon_cloud":  # GitHub Actions 用：下午的 pm + closing
+        sys.exit(0 if afternoon_cloud() else 1)
     elif mode == "predict_pm":
         predict_pm()
     elif mode == "closing":
@@ -1497,5 +1608,5 @@ if __name__ == "__main__":
         today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|intraday_pcp|review|midday]")
+        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|afternoon_cloud|intraday_pcp|review|midday]")
         sys.exit(1)

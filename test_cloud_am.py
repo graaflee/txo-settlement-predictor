@@ -31,9 +31,9 @@ check("2027/1/1（五）休市", ta.is_market_holiday(datetime(2027, 1, 1, tzinf
 check("2028 年還沒資料→只看週末", ta.is_market_holiday(datetime(2028, 1, 3, tzinfo=T)), False)
 
 # 2) runner 排程：休市日整天不跑
-mon = datetime(2026, 12, 21, 7, 5, tzinfo=T)
-check("平日 07:05 該跑 am", tr.due_jobs(mon, {}, None), ["am"])
-check("休市日 07:05 什麼都不跑", tr.due_jobs(mon, {}, None, holiday=True), [])
+mon = datetime(2026, 12, 21, 7, 35, tzinfo=T)
+check("平日 07:35 該跑 am", tr.due_jobs(mon, {}, None), ["am"])
+check("休市日 07:35 什麼都不跑", tr.due_jobs(mon, {}, None, holiday=True), [])
 
 # 3) am_done 標記
 with tempfile.TemporaryDirectory() as d:
@@ -76,6 +76,93 @@ try:
     check("讀不到 csv→仍有段落", bool(txt.strip()), True)
 finally:
     ta.PAPER_TRACK_FILE = orig
+
+# 6) 下午：備援時間、完成標記、雲端流程（全部用假的寄信與抓資料）
+at = lambda h, m: datetime(2026, 12, 23, h, m, tzinfo=T)
+S = {"am": True, "mid": True, "review": True}
+check("15:29 筆電還不接手", tr.due_jobs(at(15, 29), S, "2026/12/23"), [])
+check("15:30 結算日接手 pm+closing", tr.due_jobs(at(15, 30), S, "2026/12/23"), ["pm", "closing"])
+check("15:30 非結算日只有 pm", tr.due_jobs(at(15, 30), S, None), ["pm"])
+
+SAVED = {k: getattr(ta, k) for k in ("PROJECT_DIR", "AFTERNOON_DONE_FILE", "HISTORY_FILE", "sync_remote", "git_commit_and_push",
+                                     "send_email", "fetch_settlement_prices", "sync_bt_history_to_html", "predict_pm", "datetime", "time")}
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    clock = [datetime(2026, 12, 30, 14, 0, tzinfo=T)]  # 週三結算日
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    class FakeTime:
+        @staticmethod
+        def sleep(sec):
+            from datetime import timedelta
+            clock[0] += timedelta(seconds=sec)
+
+    mails, mail_ok = [], [True]
+
+    def fake_mail(subject, body):
+        mails.append((clock[0].strftime("%H:%M"), subject))
+        return mail_ok[0]
+
+    def fake_pm():
+        if clock[0].hour == 14 and clock[0].minute < 40:
+            return False
+        if ta.send_email("pm", ""):
+            ta.mark_job_done("pm", clock[0])
+        return True
+
+    def reset():
+        mails.clear()
+        mail_ok[0] = True
+        clock[0] = datetime(2026, 12, 30, 14, 0, tzinfo=T)
+        (d / "afternoon_done.json").unlink(missing_ok=True)
+        (d / "h.json").write_text("[]", encoding="utf-8")
+        (d / "pending_prediction.json").write_text(json.dumps({"date": "2026/12/30", "contract": "X", "pred": {
+            "mp": 1, "pcp": 2, "oi": 3, "vw": 4, "hb": 5, "ns": 6, "ens": 7, "main": 6, "bn": 8}, "actual": None}), encoding="utf-8")
+
+    try:
+        ta.PROJECT_DIR, ta.AFTERNOON_DONE_FILE, ta.HISTORY_FILE = d, d / "afternoon_done.json", d / "h.json"
+        ta.sync_remote = lambda: (True, "")
+        ta.git_commit_and_push = lambda m: None
+        ta.sync_bt_history_to_html = lambda: None
+        ta.fetch_settlement_prices = lambda y, m: {"X": 10.0}
+        ta.send_email, ta.predict_pm, ta.datetime, ta.time = fake_mail, fake_pm, FakeDT, FakeTime
+
+        reset()
+        check("結算日雲端成功", ta.afternoon_cloud(), True)
+        check("14:40 寄 pm、15:00 寄 closing 各一封", mails, [("14:40", "pm"), ("15:00", "【TXO盤後播報】X 結算 10")])
+        check("再跑一次不重寄", (ta.afternoon_cloud(), len(mails)), (True, 2))
+        check("結算只記一筆", len(ta.load_history()), 1)
+
+        reset()
+        (d / "pending_prediction.json").unlink()
+        check("非結算日只寄 pm", (ta.afternoon_cloud(), [m[1] for m in mails]), (True, ["pm"]))
+
+        reset()
+        clock[0] = datetime(2026, 12, 30, 15, 0, tzinfo=T)
+        mail_ok[0] = False
+        ta.closing_report()
+        check("記錄了但信沒寄出→不標完成", ta.job_done_today("closing", clock[0]), None)
+        check("pending 刪了仍視為今天要做 closing", ta.settlement_date(), "2026/12/30")
+        mail_ok[0] = True
+        ta.closing_report()
+        check("另一邊補寄後標完成", bool(ta.job_done_today("closing", clock[0])), True)
+        check("補寄不重複記錄", len(ta.load_history()), 1)
+
+        reset()
+        ta.fetch_settlement_prices = lambda y, m: {}
+        check("結算價一直沒有→19:00 回報失敗", ta.afternoon_cloud(), False)
+        clock[0] = datetime(2026, 12, 30, 6, 0, tzinfo=T)
+        check("太早觸發直接結束", ta.afternoon_cloud(), True)
+        clock[0] = datetime(2026, 12, 25, 14, 0, tzinfo=T)
+        mails.clear()
+        check("休市日不寄", (ta.afternoon_cloud(), mails), (True, []))
+    finally:
+        for k, v in SAVED.items():
+            setattr(ta, k, v)
 
 print("\n全部通過" if ok else "\n有項目失敗")
 sys.exit(0 if ok else 1)
