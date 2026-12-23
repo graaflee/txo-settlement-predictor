@@ -135,7 +135,7 @@ def main():
                 if done:
                     state[name] = True
                     save_state(state)
-                    log(f"{name} 已由 {done.get('by')} 在 {done.get('at')} 寄出，略過")
+                    log(f"{name} 完成（已由 {done.get('by')} 在 {done.get('at')} 寄出，略過）")
                     continue
             log(f"執行 {name}")
             try:
