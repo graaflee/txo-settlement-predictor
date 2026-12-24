@@ -2196,13 +2196,13 @@ function renderPaperSignals() {
   const names = [['1', '趨勢'], ['2', '夜盤殘差'], ['3', '雙確認'], ['0', '第一公式']];
   const word = { 1: ['做多', 'up'], '-1': ['做空', 'down'], 0: ['不交易', 'none'] };
   document.getElementById('sigGrid').innerHTML = names.map(([k, label]) => {
-    const s = isToday && d.sig ? word[d.sig[k]] : null;
+    const s = d.sig ? word[d.sig[k]] : null;  // 不是今天的也照列，標題註明訊號日
     const st = d.stats[k] || { n: 0, total: 0 };
-    const [txt, cls] = s || [isToday && d.status === 'skipped' ? '結算日不操作' : '尚無今日訊號', 'none'];
+    const [txt, cls] = s || [d.status === 'skipped' ? '結算日不操作' : '無訊號', 'none'];
     return `<div class="sig-item"><div class="sig-name">${label}</div><div class="sig-dir ${cls}">${txt}</div>` +
       `<div class="sig-meta">累計 ${st.total >= 0 ? '+' : '−'}${Math.abs(st.total).toLocaleString()} 元 · ${st.n}/100 筆</div></div>`;
   }).join('');
-  document.getElementById('sigAsof').textContent = isToday ? '' : `　（最新訊號日 ${d.asof}）`;
+  document.getElementById('sigAsof').textContent = isToday ? '' : `　（非今日：以下是 ${d.asof} 的訊號）`;
   document.getElementById('sigFoot').textContent =
     '1 口微台假設損益（已扣手續費、稅、滑價），9:00 進場、13:45 出場；約 100 筆才有評估意義。訊號與規則來自第一公式專案，已凍結，不影響上方預測。';
   card.style.display = '';
