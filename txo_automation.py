@@ -603,7 +603,12 @@ FUT_DATA_URL = "https://www.taifex.com.tw/cht/3/futDataDown"
 
 
 def fetch_tx_night_close(date_str):
-    """「簡單基準」：指定日期(YYYY/MM/DD)台指期(TX)近月合約夜盤('盤後')收盤價，也就是前一晚 15:00 到當天 05:00 的最後一筆成交。
+    return fetch_tx_close(date_str, "盤後")
+
+
+def fetch_tx_close(date_str, session):
+    """session：「盤後」=夜盤、「一般」=日盤(13:45 收盤)。
+    「簡單基準」用夜盤：指定日期(YYYY/MM/DD)台指期(TX)近月合約夜盤('盤後')收盤價，也就是前一晚 15:00 到當天 05:00 的最後一筆成交。
     不需要選擇權資料、也不用 Shioaji，來源是台期所期貨盤後 CSV（跟選擇權 CSV 同一個下載端點家族，夜盤歸屬日規則相同）。
     2026-11-12 歷史回補 370 個結算日顯示：Ensemble 的結算價預測誤差比這個基準大（MAE 277 vs 200 點），所以放在旁邊當對照。
     近月 = 當天檔案裡最早到期的 6 位數月份契約（排除價差單等非單式契約）。查不到或夜盤無成交回傳 None。"""
@@ -624,7 +629,7 @@ def fetch_tx_night_close(date_str):
         return None
     cands = []
     for row in rows[1:]:
-        if len(row) <= max(i_month, i_close, i_sess) or row[i_sess].strip() != "盤後":
+        if len(row) <= max(i_month, i_close, i_sess) or row[i_sess].strip() != session:
             continue
         month = row[i_month].strip()
         if not (len(month) == 6 and month.isdigit()):
@@ -705,6 +710,32 @@ def paper_through_line(through):
     return f"累計至 {through[5:7]}/{through[8:10]}\n" if through else ""
 
 
+def provisional_settle(stats, sig, px9, day):
+    """7:00 寄信時前一個交易日那筆還沒結算（第一公式 9:05 才結算），先用期交所日盤收盤價試算
+    趨勢/夜盤殘差/雙確認：方向 ×（13:45 收盤 − 9:00 價）扣成本，算法同 paper_track.settle_pending。
+    第一公式有停損停利要分 K 模擬，不試算。只用在信件文字，不寫回任何紀錄。
+    回傳 (新的統計, 收盤價)；抓不到收盤價回傳 None。day 是 'YYYY/MM/DD'。"""
+    try:
+        close = fetch_tx_close(day, "一般")
+        if close is None:
+            return None
+        out = {k: dict(v) for k, v in stats.items()}
+        for k in ("1", "2", "3"):
+            d = int(float(sig[k]))
+            if d:
+                out[k]["n"] += 1
+                out[k]["total"] += round((d * (close - float(px9)) - paper_cost_points(float(px9))) * 10)
+        return out, close
+    except Exception as e:
+        print(f"（前一日試算略過：{e}）")
+        return None
+
+
+def provisional_foot(day, close):
+    return (f"累計已含 {day[5:]}：用期交所日盤收盤價 {close:,.0f} 先行試算（1 口微台假設，已扣成本），"
+            "9:05 第一公式才正式結算。")
+
+
 def paper_stats(rows):
     """各規則已結算的筆數與累計損益（1 口微台、元、已扣成本），算法同 paper_track.rule_stats。"""
     out = {}
@@ -759,16 +790,23 @@ def paper_text_from_html(today_str, skip_rules=()):
     if ps.get("status") == "skipped":
         return f"\n{head}\n{asof if stale else '今天'} 是月結算日，不記錄訊號。\n"
     word = {1: "做多", -1: "做空", 0: "不交易"}
+    stats, through, prov = ps["stats"], ps.get("through"), None
+    if stale and "0" in skip_rules and ps.get("status") == "pending" and ps.get("px9"):
+        prov = provisional_settle(stats, ps["sig"], ps["px9"], asof)
+        if prov:
+            stats, through = prov[0], ps["asof"]
     lines = []
     for k, label in [("1", "趨勢"), ("2", "夜盤殘差"), ("3", "雙確認"), ("0", "第一公式")]:
         if k in skip_rules:
             continue
-        st = ps["stats"][k]
+        st = stats[k]
         sign = "+" if st["total"] >= 0 else "-"
         lines.append(f"- {label}：{word[int(ps['sig'][k])]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
     foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
             + ("該筆要到下一個交易日早上才結算。" if stale or ps.get("status") == "pending" else "該筆已結算。"))
-    return f"\n{head}\n" + paper_through_line(ps.get("through")) + "\n".join(lines) + f"\n{foot}\n"
+    if prov:
+        foot = provisional_foot(asof, prov[1])
+    return f"\n{head}\n" + paper_through_line(through) + "\n".join(lines) + f"\n{foot}\n"
 
 
 def paper_signal_text(today_str, latest=False, skip_rules=()):
@@ -799,7 +837,12 @@ def paper_signal_text(today_str, latest=False, skip_rules=()):
             head = f"紙上追蹤方向訊號（{today_str}，第一公式專案；回測無顯著優勢，僅供記錄）"
         if row["status"] == "skipped":
             return f"\n{head}\n今天是月結算日，不記錄訊號。\n"
-        stats = paper_stats(rows)
+        stats, through, prov = paper_stats(rows), paper_through(rows), None
+        if stale and "0" in skip_rules and row["status"] == "pending" and row.get("px9"):
+            prov = provisional_settle(stats, {k: row[f"r{k}"] for k in PAPER_RULES}, row["px9"],
+                                      row["date"].replace("-", "/"))
+            if prov:
+                stats, through = prov[0], row["date"]
         word = {1: "做多", -1: "做空", 0: "不交易"}
         names = [("1", "趨勢"), ("2", "夜盤殘差"), ("3", "雙確認"), ("0", "第一公式")]
         lines = []
@@ -811,7 +854,9 @@ def paper_signal_text(today_str, latest=False, skip_rules=()):
             lines.append(f"- {label}：{word[int(float(row[f'r{k}']))]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
         foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
                 + ("該筆要到下一個交易日早上才結算。" if stale or row["status"] == "pending" else "該筆已結算。"))
-        return f"\n{head}\n" + paper_through_line(paper_through(rows)) + "\n".join(lines) + f"\n{foot}\n"
+        if prov:
+            foot = provisional_foot(row["date"].replace("-", "/"), prov[1])
+        return f"\n{head}\n" + paper_through_line(through) + "\n".join(lines) + f"\n{foot}\n"
     except Exception as e:
         print(f"（紙上追蹤段落略過：{e}）")
         return ""
@@ -835,7 +880,8 @@ def midday_job():
 
     sig = {k: int(float(row[f"r{k}"])) for k in PAPER_RULES} if row["status"] != "skipped" else None
     set_html_const("PAPER_SIGNALS", {"asof": today, "status": row["status"], "sig": sig, "stats": paper_stats(rows),
-                                    "through": paper_through(rows)})
+                                    "through": paper_through(rows),
+                                    "px9": float(row["px9"]) if row.get("px9") else None})
 
     note = ""
     pending_file = PROJECT_DIR / "pending_prediction.json"
