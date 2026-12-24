@@ -696,6 +696,15 @@ def load_paper_rows():
         return list(csv.DictReader(f))
 
 
+def paper_through(rows):
+    """累計損益算到哪一天：最後一筆已結算列的日期（YYYY-MM-DD），沒有就是 None。"""
+    return max((r["date"] for r in rows if r["status"] == "settled"), default=None)
+
+
+def paper_through_line(through):
+    return f"累計至 {through[5:7]}/{through[8:10]}\n" if through else ""
+
+
 def paper_stats(rows):
     """各規則已結算的筆數與累計損益（1 口微台、元、已扣成本），算法同 paper_track.rule_stats。"""
     out = {}
@@ -759,7 +768,7 @@ def paper_text_from_html(today_str, skip_rules=()):
         lines.append(f"- {label}：{word[int(ps['sig'][k])]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
     foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
             + ("該筆要到下一個交易日早上才結算。" if stale or ps.get("status") == "pending" else "該筆已結算。"))
-    return f"\n{head}\n" + "\n".join(lines) + f"\n{foot}\n"
+    return f"\n{head}\n" + paper_through_line(ps.get("through")) + "\n".join(lines) + f"\n{foot}\n"
 
 
 def paper_signal_text(today_str, latest=False, skip_rules=()):
@@ -802,7 +811,7 @@ def paper_signal_text(today_str, latest=False, skip_rules=()):
             lines.append(f"- {label}：{word[int(float(row[f'r{k}']))]}　累計 {sign}{abs(st['total']):,} 元（{st['n']}/100 筆）")
         foot = ("訊號用當天 9:00 進場價計算；累計只含已結算的交易日（1 口微台假設，已扣成本），"
                 + ("該筆要到下一個交易日早上才結算。" if stale or row["status"] == "pending" else "該筆已結算。"))
-        return f"\n{head}\n" + "\n".join(lines) + f"\n{foot}\n"
+        return f"\n{head}\n" + paper_through_line(paper_through(rows)) + "\n".join(lines) + f"\n{foot}\n"
     except Exception as e:
         print(f"（紙上追蹤段落略過：{e}）")
         return ""
@@ -825,7 +834,8 @@ def midday_job():
     row = next(r for r in rows if r["date"] == today)
 
     sig = {k: int(float(row[f"r{k}"])) for k in PAPER_RULES} if row["status"] != "skipped" else None
-    set_html_const("PAPER_SIGNALS", {"asof": today, "status": row["status"], "sig": sig, "stats": paper_stats(rows)})
+    set_html_const("PAPER_SIGNALS", {"asof": today, "status": row["status"], "sig": sig, "stats": paper_stats(rows),
+                                    "through": paper_through(rows)})
 
     note = ""
     pending_file = PROJECT_DIR / "pending_prediction.json"
