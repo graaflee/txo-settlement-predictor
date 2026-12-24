@@ -29,6 +29,8 @@ import smtplib
 import shutil
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
+
+import vol_har
 from pathlib import Path
 from urllib import request, parse
 
@@ -52,7 +54,7 @@ AFTERNOON_CLOUD_FROM = "2026/12/24"  # 12/23 結算日仍由筆電舊版 runner 
 MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年
 IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
 DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
-GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
+GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json", "vol_history.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -1174,6 +1176,9 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
     contract_line = (f"{contract}（今天結算，用 {date_str} 資料計算）" if is_settlement_today
                       else f"{contract}（{expiry_date.strftime('%m/%d')} 結算，用 {date_str} 資料計算）")
 
+    # 波動預測只放 7:00 那封（用今天清晨收盤的夜盤）
+    vol_block = "" if use_today_csv else vol_har.vol_text(today.strftime('%Y/%m/%d'),
+                                                        PROJECT_DIR / vol_har.HISTORY_NAME, http_post)
     paper_block = paper_signal_text(today.strftime('%Y/%m/%d'), latest=not use_today_csv,
                                      skip_rules=("0",) if not use_today_csv else ())
     msg = f"""【TXO {session_label}播報】{today.strftime('%Y/%m/%d')}
@@ -1191,7 +1196,7 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 - 簡單基準（台指期夜盤收盤，不納入 Ensemble）：{fmt_or_dash(js_round(baseline) if baseline is not None else None)}
 
 權重依據：{weights['source']}
-{broker_context}{paper_block}
+{broker_context}{vol_block}{paper_block}
 """
     print(msg)
     sent = send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
