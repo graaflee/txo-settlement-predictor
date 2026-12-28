@@ -1,4 +1,4 @@
-# 雲端 am：07:00 的【TXO 盤後收盤播報】改由 GitHub Actions 寄（筆電晚上會登出，runner 跟著停）。
+# 雲端 am：清晨結算價預測。2026-12-28 起不單獨寄信，存成 am_report.json，由 private repo opt-notice-cloud 附在 08:46 那封。
 # 設計見 雲端am設計.md。筆電 runner 仍是備援：雲端沒寄成（am_done.json 不是今天），登入後照舊補跑。
 # 需要的 secrets：EMAIL_FROM、EMAIL_APP_PASSWORD、EMAIL_TO（跟筆電 email_config.json 相同）。
 name: am-cloud

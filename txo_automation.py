@@ -42,9 +42,15 @@ SHIOAJI_CONFIG_FILE = PROJECT_DIR / "shioaji_config.json"  # 不進 git，裡面
 INTRADAY_STATE_FILE = PROJECT_DIR / "intraday_pcp_state.json"  # 不進 git，只是拿來跟上次比對用的暫存值
 DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub Pages，網頁以 index.html 發布
 # 第一公式專案的紙上追蹤檔（只讀）：9:10 更新預測要用它記的 9:00 期貨價，dashboard 的方向訊號小卡也讀它
-PAPER_TRACK_FILE = Path.home() / "Documents" / "Claude基本功" / "first_formula_bot" / "paper_track.csv"
+# 雲端早上那班（private repo opt-notice-cloud）用環境變數指到它自己的 paper_track.csv
+PAPER_TRACK_FILE = Path(os.environ.get("PAPER_TRACK_FILE")
+                        or Path.home() / "Documents" / "Claude基本功" / "first_formula_bot" / "paper_track.csv")
 TAIPEI = timezone(timedelta(hours=8))
-REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 不進 git，記錄寄過哪一季的檢視報告
+REVIEW_STATE_FILE = PROJECT_DIR / "review_state.json"  # 記錄寄過哪一季的檢視報告（2026-12-28 起由雲端下午寄，要進版控）
+# 2026-12-28 每天 3 封整合：清晨預測不再單獨寄信，存成 am_report.json 進版控，
+# 由 private repo opt-notice-cloud 附在 08:46 的選擇權信裡；9:10 更新預測也由它併進第一公式那封。
+AM_REPORT_FILE = PROJECT_DIR / "am_report.json"
+MERGE_UNTIL = (17, 0)  # 結算日下午等結算價合併成一封，等到這個時間還沒有就分開寄
 # 2026-12-21 雲端 am：07:00 播報改由 GitHub Actions 跑（筆電晚上會登出，runner 跟著停）。
 # am_done.json 進版控，記錄今天的 am 是誰寄的，雲端／筆電開跑前先 pull 再看，避免重複寄信。
 AM_DONE_FILE = PROJECT_DIR / "am_done.json"
@@ -54,7 +60,8 @@ AFTERNOON_CLOUD_FROM = "2026/12/24"  # 12/23 結算日仍由筆電舊版 runner 
 MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年
 IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
 DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
-GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json", "vol_history.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
+GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json", "vol_history.json",
+                   "am_report.json", "review_state.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -908,8 +915,7 @@ def midday_job():
 回測 369 個結算日：清晨預測平均誤差 194 點，9:00 更新後 158 點（每年都改善）。
 結算價以 13:30 為準，這只是依期貨漲跌更新的盤中參考。
 {paper_signal_text(today.replace('-', '/'))}"""
-            print(msg)
-            send_email(f"【盤中更新】TXO {pending['contract']} 預測 {upd:,}（清晨 {pred['ns']:,}）", msg)
+            print(msg)  # 2026-12-28 起不單獨寄信，由雲端第一公式那封附上
             note = f" 9:10 更新預測 {upd}"
     git_commit_and_push(f"9:10 方向訊號與更新預測 {today}{note}")
     return True
@@ -1199,9 +1205,13 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 {broker_context}{vol_block}{paper_block}
 """
     print(msg)
-    sent = send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
-    if save_pending and sent:  # 只有 am 會走到這裡；信真的寄出才記，寄失敗就留給另一邊補寄
+    if save_pending:  # 只有 am：不寄信，存成報告給 08:46 那封附上（這個檔案是公開的，不放券商報告摘要）
+        sent = False
+        save_am_report(today, contract, is_settlement_today, main, night_implied,
+                       msg.replace(broker_context, "") if broker_context else msg)
         mark_am_done(today)
+    else:
+        sent = send_email(f"【TXO {session_label}播報】{contract}{'（今天結算）' if is_settlement_today else ''}", msg)
     if use_today_csv and sent:
         mark_job_done("pm", today)
 
@@ -1255,6 +1265,17 @@ def am_done_today(day):
         return None
 
 
+def save_am_report(day, contract, settle_today, main, ns, body):
+    """清晨預測存檔；ns、settle_today 給 9:05 那封算結算日的更新預測用。"""
+    if DRY_RUN:
+        print(f"（dry-run：不寫 {AM_REPORT_FILE.name}）")
+        return
+    AM_REPORT_FILE.write_text(json.dumps({
+        "date": day.strftime("%Y/%m/%d"), "contract": contract, "settle_today": settle_today,
+        "main": main, "ns": ns, "body": body.strip(),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def mark_am_done(day):
     if DRY_RUN:
         print("（dry-run：不寫 am_done.json）")
@@ -1306,8 +1327,57 @@ def settlement_date():
         return None
 
 
+def collect_mail(func):
+    """執行 func，但把它要寄的信攔下來回傳 (標題, 內文)，沒有要寄就回傳 None。
+    對 func 來說等於「信沒寄出」，所以不會標記完成；中途當掉時照原本的補寄流程走。失敗通知信照寄。"""
+    box, real = [], send_email
+
+    def hold(subject, body):
+        if subject.startswith("[TXO automation FAILED]"):
+            return real(subject, body)
+        box.append((subject, body))
+        return False
+
+    globals()["send_email"] = hold
+    try:
+        func()
+    except Exception as e:
+        print(f"{getattr(func, '__name__', func)} 發生例外，稍後重試：{e!r}")
+    finally:
+        globals()["send_email"] = real
+    return box[-1] if box else None
+
+
+def send_held(held, now):
+    """把攔下來的 pm / closing 併成一封寄出；寄成功才標記完成並推上 GitHub。"""
+    if not held:
+        return False
+    names = [n for n in ("closing", "pm") if n in held]
+    subject = held[names[0]][0]
+    body = "\n\n".join(held[n][1].strip() if i == 0 else
+                       "────────────\n以下是今天日盤收盤資料（結算價公布前算出，供對照）\n\n" + held[n][1].strip()
+                       for i, n in enumerate(names))
+    if not send_email(subject, body):
+        return False
+    for n in names:
+        mark_job_done(n, now)
+    git_commit_and_push(f"下午播報已寄出 {now:%Y/%m/%d}")
+    return True
+
+
+def cloud_quarterly_review():
+    """每季一次，跟著下午那班寄；失敗不影響當天播報，隔天會再試。"""
+    try:
+        before = REVIEW_STATE_FILE.read_text(encoding="utf-8") if REVIEW_STATE_FILE.exists() else ""
+        if quarterly_review() and REVIEW_STATE_FILE.exists() and REVIEW_STATE_FILE.read_text(encoding="utf-8") != before:
+            git_commit_and_push("季檢視已寄出")
+    except Exception as e:
+        print(f"（季檢視略過，明天再試：{e!r}）")
+
+
 def afternoon_cloud(sleep_sec=600):
-    """GitHub Actions 進入點：14:00 起每 10 分鐘試 pm，結算日 15:00 起再試 closing，都寄出就結束。
+    """GitHub Actions 進入點：14:00 起每 10 分鐘試 pm。結算日等 15:00 的結算價，兩段併成一封；
+    到 MERGE_UNTIL 還等不到就把已有的先寄，另一段照舊單獨寄。都寄出就結束。
     提早觸發（13:50 前）或休市直接結束。時間到還沒完成回傳 False，讓 workflow 標紅；筆電 15:30 起會接手。"""
     now = datetime.now(TAIPEI)
     if is_market_holiday(now):
@@ -1319,10 +1389,25 @@ def afternoon_cloud(sleep_sec=600):
     if (now.hour, now.minute) < (13, 50) and not DRY_RUN:
         print("還沒到 13:50，不跑下午播報。")
         return True
+    held = {}
     while True:
         sync_remote()
         now = datetime.now(TAIPEI)
         hm, today_str = (now.hour, now.minute), now.strftime("%Y/%m/%d")
+        if (not DRY_RUN and settlement_date() == today_str
+                and not job_done_today("pm", now) and not job_done_today("closing", now)):
+            if hm < MERGE_UNTIL:
+                for name, func, start in (("pm", predict_pm, (14, 0)), ("closing", closing_report, (15, 0))):
+                    if hm >= start and name not in held:
+                        mail = collect_mail(func)
+                        if mail:
+                            held[name] = mail
+                if len(held) < 2 or not send_held(held, now):
+                    print(f"結算日合併中：已備妥 {list(held)}，{sleep_sec} 秒後再試。", flush=True)
+                    time.sleep(sleep_sec)
+                    continue
+            else:
+                send_held(held, now)  # 先寄已備妥的；沒寄成的由下面的單獨流程補
         jobs = [("pm", predict_pm, (14, 0), (18, 0))]
         if settlement_date() == today_str:
             jobs.append(("closing", closing_report, (15, 0), (19, 0)))
@@ -1346,6 +1431,8 @@ def afternoon_cloud(sleep_sec=600):
         if DRY_RUN or not waiting:
             if missed:
                 print(f"::error::時間窗已過仍未寄出：{missed}")
+            if not missed:
+                cloud_quarterly_review()
             return not missed
         print(f"等待中：{waiting}，{sleep_sec} 秒後再試。", flush=True)
         time.sleep(sleep_sec)

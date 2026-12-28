@@ -79,13 +79,14 @@ finally:
 
 # 6) 下午：備援時間、完成標記、雲端流程（全部用假的寄信與抓資料）
 at = lambda h, m: datetime(2026, 12, 23, h, m, tzinfo=T)
-S = {"am": True, "mid": True, "review": True}
-check("15:29 筆電還不接手", tr.due_jobs(at(15, 29), S, "2026/12/23"), [])
-check("15:30 結算日接手 pm+closing", tr.due_jobs(at(15, 30), S, "2026/12/23"), ["pm", "closing"])
-check("15:30 非結算日只有 pm", tr.due_jobs(at(15, 30), S, None), ["pm"])
+S = {"am": True, "mid": True}
+check("17:09 筆電還不接手", tr.due_jobs(at(17, 9), S, "2026/12/23"), [])
+check("17:10 結算日接手 pm+closing", tr.due_jobs(at(17, 10), S, "2026/12/23"), ["pm", "closing"])
+check("17:10 非結算日只有 pm", tr.due_jobs(at(17, 10), S, None), ["pm"])
 
 SAVED = {k: getattr(ta, k) for k in ("PROJECT_DIR", "AFTERNOON_DONE_FILE", "HISTORY_FILE", "sync_remote", "git_commit_and_push",
-                                     "send_email", "fetch_settlement_prices", "sync_bt_history_to_html", "predict_pm", "datetime", "time")}
+                                     "send_email", "fetch_settlement_prices", "sync_bt_history_to_html", "predict_pm", "datetime", "time",
+                                     "REVIEW_STATE_FILE", "AM_REPORT_FILE", "quarterly_review")}
 with tempfile.TemporaryDirectory() as d:
     d = Path(d)
     clock = [datetime(2026, 12, 30, 14, 0, tzinfo=T)]  # 週三結算日
@@ -101,21 +102,23 @@ with tempfile.TemporaryDirectory() as d:
             from datetime import timedelta
             clock[0] += timedelta(seconds=sec)
 
-    mails, mail_ok = [], [True]
+    mails, bodies, mail_ok = [], [], [True]
 
     def fake_mail(subject, body):
         mails.append((clock[0].strftime("%H:%M"), subject))
+        bodies.append(body)
         return mail_ok[0]
 
     def fake_pm():
         if clock[0].hour == 14 and clock[0].minute < 40:
             return False
-        if ta.send_email("pm", ""):
+        if ta.send_email("pm", "PM內文"):
             ta.mark_job_done("pm", clock[0])
         return True
 
     def reset():
         mails.clear()
+        bodies.clear()
         mail_ok[0] = True
         clock[0] = datetime(2026, 12, 30, 14, 0, tzinfo=T)
         (d / "afternoon_done.json").unlink(missing_ok=True)
@@ -125,6 +128,8 @@ with tempfile.TemporaryDirectory() as d:
 
     try:
         ta.PROJECT_DIR, ta.AFTERNOON_DONE_FILE, ta.HISTORY_FILE = d, d / "afternoon_done.json", d / "h.json"
+        ta.REVIEW_STATE_FILE, ta.AM_REPORT_FILE = d / "review_state.json", d / "am_report.json"
+        ta.quarterly_review = lambda: True
         ta.sync_remote = lambda: (True, "")
         ta.git_commit_and_push = lambda m: None
         ta.sync_bt_history_to_html = lambda: None
@@ -133,8 +138,10 @@ with tempfile.TemporaryDirectory() as d:
 
         reset()
         check("結算日雲端成功", ta.afternoon_cloud(), True)
-        check("14:40 寄 pm、15:00 寄 closing 各一封", mails, [("14:40", "pm"), ("15:00", "【TXO盤後播報】X 結算 10")])
-        check("再跑一次不重寄", (ta.afternoon_cloud(), len(mails)), (True, 2))
+        check("結算日只在 15:00 寄一封合併信", mails, [("15:00", "【TXO盤後播報】X 結算 10")])
+        check("合併信先結算、後收盤資料", 0 <= bodies[0].find("實際結算價：10") < bodies[0].find("PM內文"), True)
+        check("兩段都標完成", [bool(ta.job_done_today(n, clock[0])) for n in ("pm", "closing")], [True, True])
+        check("再跑一次不重寄", (ta.afternoon_cloud(), len(mails)), (True, 1))
         check("結算只記一筆", len(ta.load_history()), 1)
 
         reset()
@@ -153,8 +160,31 @@ with tempfile.TemporaryDirectory() as d:
         check("補寄不重複記錄", len(ta.load_history()), 1)
 
         reset()
+        late = lambda y, m: {"X": 10.0} if clock[0].hour >= 18 else {}
+        ta.fetch_settlement_prices = late
+        check("結算價 18:00 才有→分開寄且各一封", (ta.afternoon_cloud(), mails),
+              (True, [("17:00", "pm"), ("18:00", "【TXO盤後播報】X 結算 10")]))
+
+        reset()
+        ta.fetch_settlement_prices = lambda y, m: {"X": 10.0}
+        fake = ta.send_email
+
+        def flaky(subject, body):
+            mail_ok[0] = (clock[0].hour, clock[0].minute) >= (15, 20)
+            return fake(subject, body)
+        ta.send_email = flaky
+        check("寄信暫時失敗→15:20 補寄成功", (ta.afternoon_cloud(), mails[-1][0]), (True, "15:20"))
+        check("補寄後結算仍只記一筆", len(ta.load_history()), 1)
+        ta.send_email = fake
+
+        ta.save_am_report(clock[0], "X", True, 6, 6, "內文\n")
+        rep = json.loads(ta.AM_REPORT_FILE.read_text(encoding="utf-8"))
+        check("am_report 欄位", (rep["date"], rep["settle_today"], rep["ns"], rep["body"]), ("2026/12/30", True, 6, "內文"))
+
+        reset()
         ta.fetch_settlement_prices = lambda y, m: {}
         check("結算價一直沒有→19:00 回報失敗", ta.afternoon_cloud(), False)
+        check("結算價一直沒有→pm 仍有寄", [m[1] for m in mails], ["pm"])
         clock[0] = datetime(2026, 12, 30, 6, 0, tzinfo=T)
         check("太早觸發直接結束", ta.afternoon_cloud(), True)
         clock[0] = datetime(2026, 12, 25, 14, 0, tzinfo=T)

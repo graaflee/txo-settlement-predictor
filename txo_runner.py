@@ -4,11 +4,11 @@ TXO 自動化常駐程式：Windows 登入後自動啟動（開機啟動資料�
 工作排程器啟動的程序在這台電腦上看不到專案資料夾（2026-09-23 起所有排程失敗），
 但使用者桌面 session 裡跑的程式正常，所以改成登入後在桌面 session 常駐，自己判斷時間點執行：
   am      平日 07:30~13:30 之間，登入後第一次成功就好（預測更新；結算日會存 pending_prediction.json）
-  pm      平日 15:30~18:00（雲端 14:00 起先做），每 10 分鐘試一次直到成功（日盤收盤 CSV 公布後才會成功）
-  closing 平日 15:30~19:00（雲端 15:00 起先做），今天是結算日才跑，每 10 分鐘試一次直到記錄成功
-  mid     平日 09:10~13:30，讀第一公式的紙上追蹤檔：更新 dashboard 方向訊號小卡；結算日再寄 9:10 更新預測
+  pm      平日 17:10~18:00（雲端 14:00 起先做，結算日會等到 17:00 合併成一封），每 10 分鐘試一次直到成功（日盤收盤 CSV 公布後才會成功）
+  closing 平日 17:10~19:00（雲端 15:00 起先做），今天是結算日才跑，每 10 分鐘試一次直到記錄成功
+  mid     平日 09:10~13:30，讀第一公式的紙上追蹤檔：更新 dashboard 方向訊號小卡；結算日再算 9:10 更新預測（不寄信）
           （今天的紙上追蹤列還沒出現就每 10 分鐘重試）
-  review  平日 09:00~18:00，新的一季開始後寄上一季的檢視報告（每季一次，寄過就直接結束）
+2026-12-28 起 am 不寄信（存 am_report.json，附在 08:46 的選擇權信），季檢視改由雲端下午寄。
 失敗（丟例外）時寄信通知，每個工作每天最多寄一次。
 2026-12-21 起：am 平常由 GitHub Actions 在 07:00 寄（.github/workflows/am-cloud.yml），這裡先 pull、
 看 am_done.json 是今天就略過，雲端沒寄成才自己補跑。
@@ -33,10 +33,9 @@ LOOP_SEC = 30
 
 WINDOWS = {
     "am": ((7, 30), (13, 30)),
-    "pm": ((15, 30), (18, 0)),
-    "closing": ((15, 30), (19, 0)),
+    "pm": ((17, 10), (18, 0)),
+    "closing": ((17, 10), (19, 0)),
     "mid": ((9, 10), (13, 30)),
-    "review": ((9, 0), (18, 0)),
 }
 
 
@@ -54,7 +53,7 @@ def due_jobs(now, state, pending_date, holiday=False):
     if now.weekday() >= 5 or holiday:
         return []
     jobs = []
-    for name in ("am", "mid", "pm", "closing", "review"):
+    for name in ("am", "mid", "pm", "closing"):
         if state.get(name) or not in_window(name, now):
             continue
         if name == "closing" and pending_date != now.strftime("%Y/%m/%d"):
@@ -104,7 +103,7 @@ def main():
     sys.path.insert(0, str(PROJECT_DIR))
     import txo_automation as ta
 
-    funcs = {"am": ta.predict_am, "pm": ta.predict_pm, "closing": ta.closing_report, "review": ta.quarterly_review, "mid": ta.midday_job}
+    funcs = {"am": ta.predict_am, "pm": ta.predict_pm, "closing": ta.closing_report, "mid": ta.midday_job}
     last_try = {}
     last_sync = 0
     log("runner 啟動")

@@ -1,5 +1,6 @@
-# 雲端下午播報：14:00 的【TXO 早盤收盤播報】（pm），結算日再加 15:00 的【TXO 盤後播報】（closing）。
-# 每 10 分鐘試一次直到寄出。筆電 runner 是備援：15:30 起看 afternoon_done.json，今天沒寄出才自己跑。
+# 雲端下午播報：每天一封。平常日是【TXO 早盤收盤播報】（pm）；結算日等 15:00 的結算價，pm 與 closing 併成一封。
+# 新的一季第一次跑時，另外寄上一季的季檢視。
+# 每 10 分鐘試一次直到寄出。筆電 runner 是備援：17:10 起看 afternoon_done.json，今天沒寄出才自己跑。
 # 需要的 secrets 跟 am-cloud 相同。
 name: afternoon-cloud
 
@@ -56,7 +57,7 @@ jobs:
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: |
           if [ -z "$EMAIL_FROM" ] || [ -z "$EMAIL_APP_PASSWORD" ] || [ -z "$EMAIL_TO" ]; then
-            echo "::error::缺少 EMAIL_FROM / EMAIL_APP_PASSWORD / EMAIL_TO secrets，不跑下午播報（筆電 15:30 起會補跑）"
+            echo "::error::缺少 EMAIL_FROM / EMAIL_APP_PASSWORD / EMAIL_TO secrets，不跑下午播報（筆電 17:10 起會補跑）"
             exit 1
           fi
           python - <<'EOF'
