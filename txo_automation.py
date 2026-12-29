@@ -921,6 +921,101 @@ def midday_job():
     return True
 
 
+# ============================================================
+# 方向訊號預覽（2026-12-29）：06:51 先給趨勢和觸發價位、8:46 補夜盤殘差與雙確認
+# ============================================================
+# 只寫網頁的 SIGNAL_PREVIEW，不動 PAPER_SIGNALS（那是 9:05 的正式紀錄，清晨信的前一日試算要讀它）。
+# 規則同 first_formula_bot/paper_track.py（夜盤殘差門檻固定 ±20 點），和 8:46 選擇權通知的 ATR 門檻不同。
+# 用期交所資料重算 2026/11/12~12/28 共 27 天，昨收、趨勢方向、夜盤收盤和紙上追蹤紀錄一致。
+SIGNAL_RESID_MIN = 20
+OPT_PAPER_FILE = Path(os.environ.get("OPT_PAPER_FILE") or PAPER_TRACK_FILE.with_name("opt_buyer_paper.csv"))
+
+
+def _sign(x):
+    return (x > 0) - (x < 0)
+
+
+def is_monthly_settlement(day):
+    return day.weekday() == 2 and 15 <= day.day <= 21
+
+
+def near_month_close(bars, date_str, session):
+    """近月合約收盤價。月結算日日盤取次月（跟第一公式用的近月連續合約一致）。"""
+    months = sorted(bars.get(date_str, {}).get(session, {}))
+    if session == "一般" and is_monthly_settlement(datetime.strptime(date_str, "%Y/%m/%d")):
+        months = months[1:]
+    return bars[date_str][session][months[0]][2] if months else None
+
+
+def trend_inputs(bars, today_str):
+    """回傳 (前一交易日, 昨收, 20 日均線)；資料不足回傳 None。today_str 是 'YYYY/MM/DD'。"""
+    past = sorted(d for d in bars if d < today_str and "一般" in bars[d])[-20:]
+    closes = [near_month_close(bars, d, "一般") for d in past]
+    if len(closes) < 20 or None in closes:
+        return None
+    return past[-1], closes[-1], sum(closes) / len(closes)
+
+
+def preview_stats(today_iso):
+    """累計損益：網頁上最後一次正式紀錄，前一筆還沒結算就用期交所收盤價試算（第一公式不試算）。"""
+    ps = read_html_const("PAPER_SIGNALS")
+    if not ps:
+        return None
+    stats, through, trial = ps["stats"], ps.get("through"), None
+    if ps.get("asof", "") < today_iso and ps.get("status") == "pending" and ps.get("px9") and ps.get("sig"):
+        prov = provisional_settle(stats, ps["sig"], ps["px9"], ps["asof"].replace("-", "/"))
+        if prov:
+            stats, through, trial = prov[0], ps["asof"], ps["asof"]
+    return {"stats": stats, "through": through, "trial": trial}
+
+
+def signal_preview_am(day, bars=None):
+    """06:51：趨勢、夜盤收盤（觸發價位由網頁算）、累計。回傳寫進網頁的內容，資料不足回傳 None。"""
+    today_str, iso = day.strftime("%Y/%m/%d"), day.strftime("%Y-%m-%d")
+    if bars is None:
+        bars = vol_har.fetch_bars(http_post, day - timedelta(days=50), day)
+    trend = trend_inputs(bars, today_str)
+    totals = preview_stats(iso)
+    if trend is None or totals is None:
+        print("（方向訊號預覽：資料不足，略過。）")
+        return None
+    prev_date, prev_close, ma20 = trend
+    obj = {"date": iso, "stage": "am", "monthly": is_monthly_settlement(day),
+           "prev_date": prev_date.replace("/", "-"), "prev_close": prev_close, "ma20": round(ma20, 1),
+           "night_close": near_month_close(bars, today_str, "盤後"), "open": None,
+           "sig": {"1": _sign(prev_close - ma20), "2": None, "3": None}, **totals}
+    set_html_const("SIGNAL_PREVIEW", obj)
+    return obj
+
+
+def signal_preview_open(day):
+    """8:46：用選擇權通知剛記下的 8:45 開盤價與夜盤收盤（opt_buyer_paper.csv）算夜盤殘差與雙確認。
+    今天沒有那一列（出差、啟動太晚、抓不到開盤）回傳 None，網頁維持清晨版。"""
+    iso = day.strftime("%Y-%m-%d")
+    row = None
+    if OPT_PAPER_FILE.exists():
+        with open(OPT_PAPER_FILE, encoding="utf-8", newline="") as f:
+            row = next((r for r in csv.DictReader(f) if r["date"] == iso), None)
+    if not row or not all(row.get(k) for k in ("open", "night_close", "prev_close", "ma20")):
+        print(f"（方向訊號：{OPT_PAPER_FILE.name} 沒有 {iso} 的開盤資料，不更新。）")
+        return None
+    base = read_html_const("SIGNAL_PREVIEW")
+    if not base or base.get("date") != iso:
+        totals = preview_stats(iso)
+        if totals is None:
+            return None
+        base = {"date": iso, "monthly": is_monthly_settlement(day), "prev_date": None, **totals}
+    prev_close, ma20 = float(row["prev_close"]), float(row["ma20"])
+    open_px, night = float(row["open"]), float(row["night_close"])
+    resid = open_px - night
+    r1 = _sign(prev_close - ma20)
+    r2 = _sign(resid) if abs(resid) >= SIGNAL_RESID_MIN else 0
+    obj = {**base, "stage": "open", "prev_close": prev_close, "ma20": ma20, "night_close": night,
+           "open": open_px, "sig": {"1": r1, "2": r2, "3": r1 if r1 == r2 else 0}}
+    set_html_const("SIGNAL_PREVIEW", obj)
+    return obj
+
+
 def fetch_settlement_prices(year, month):
     """查詢台期所「臺指選擇權（TXO）最後結算價」表，回傳 {契約: 最後結算價}。
     這個表同時涵蓋週三(W系列)、週五(F系列，2025-06-27上市)、月選共 3 種結算契約，
@@ -1167,6 +1262,12 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
         print(f"（簡單基準（台指期夜盤收盤）抓取失敗，不影響預測：{e}）")
     if baseline is not None:
         update_html_baseline(js_round(baseline), today.strftime("%Y/%m/%d"))
+
+    if save_pending and not is_market_holiday(today):  # 清晨那次順便更新方向訊號預覽
+        try:
+            signal_preview_am(today)
+        except Exception as e:
+            print(f"（方向訊號預覽略過，不影響預測：{e}）")
 
     if night_implied is None:
         night_line = "（無夜盤資料可算隱含價，可能夜盤成交清淡）"
@@ -1752,9 +1853,14 @@ if __name__ == "__main__":
         intraday_pcp_check()
     elif mode == "midday":  # 手動補跑 9:10 的方向訊號與更新預測
         midday_job()
+    elif mode == "signals_open":  # 8:46 選擇權通知之後更新夜盤殘差與雙確認
+        today = datetime.now(TAIPEI)
+        sync_remote()
+        if signal_preview_open(today):
+            git_commit_and_push(f"8:46 方向訊號 {today:%Y-%m-%d}")
     elif mode == "review":  # 只預覽目前這一季的檢視報告，不寄信、不記錄
         today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|afternoon_cloud|intraday_pcp|review|midday]")
+        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|afternoon_cloud|intraday_pcp|review|midday|signals_open]")
         sys.exit(1)

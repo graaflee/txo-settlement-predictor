@@ -1449,6 +1449,7 @@ const INTRADAY_PCP = {"contract": "2026/11/13", "value": 43453, "ts": "2026/11/1
 // 第一公式紙上追蹤與 9:10 更新預測；下面兩行由 txo_automation.py（runner 的 mid 工作）整行覆寫
 const PAPER_SIGNALS = {"asof": "2026-12-28", "status": "pending", "sig": {"1": -1, "2": -1, "3": -1, "0": 0}, "stats": {"1": {"n": 26, "total": -4832}, "2": {"n": 25, "total": 32084}, "3": {"n": 9, "total": 16986}, "0": {"n": 7, "total": -2695}}, "through": "2026-12-24", "px9": 37828.0};
 const INTRADAY_UPDATE = {"date": "2026-12-28", "contract": "202612F4", "value": 37836, "px9": 37828.0, "night_close": 37988.0};
+const SIGNAL_PREVIEW = null;
 const BASELINE_NOW = {"date": "2026/12/29", "value": 38627};
 let mpViewMode = 'focus';
 let oiViewMode = 'bar';
@@ -2187,12 +2188,50 @@ function renderIntradayPcp() {
   note.textContent = live ? `${d.contract.slice(5)} 結算 · 今天 ${d.ts.slice(11)} 查` : '';
 }
 
+// 清晨/8:46 的預覽：只在當天、且 9:05 正式紀錄還沒出來時顯示
+function renderSignalPreview(v, d, card) {
+  const word = { 1: ['做多', 'up'], '-1': ['做空', 'down'], 0: ['不交易', 'none'] };
+  const num = n => Math.round(n).toLocaleString();
+  const md = s => s.slice(5).replace('-', '/');
+  const atOpen = v.stage === 'open', nc = v.night_close, r1 = v.sig['1'], hasNight = nc != null;
+  const wait = ['待 8:45 開盤', 'none'];
+  const trendNote = `${v.prev_date ? md(v.prev_date) + ' 收盤' : '昨收'} ${num(v.prev_close)}，` +
+    `${v.prev_close > v.ma20 ? '高於' : v.prev_close < v.ma20 ? '低於' : '等於'}均線 ${num(v.ma20)}`;
+  const diff = atOpen ? v.open - nc : 0;
+  const items = [
+    ['1', '趨勢', word[r1], trendNote],
+    ['2', '夜盤殘差', atOpen ? word[v.sig['2']] : wait,
+      atOpen ? `開盤 ${num(v.open)} − 夜收 ${num(nc)} = ${diff >= 0 ? '+' : '−'}${num(Math.abs(diff))} 點`
+        : hasNight ? `開盤 ≥ ${num(nc + 20)} 做多、≤ ${num(nc - 20)} 做空` : '夜盤收盤資料尚缺'],
+    ['3', '雙確認', atOpen ? word[v.sig['3']] : (r1 === 0 ? word[0] : wait),
+      atOpen ? '趨勢與夜盤殘差同向才做' : r1 === 0 || !hasNight ? '趨勢與夜盤殘差同向才做'
+        : r1 === 1 ? `開盤 ≥ ${num(nc + 20)} 才做多` : `開盤 ≤ ${num(nc - 20)} 才做空`],
+    ['0', '第一公式', ['9:05 公布', 'none'], '']
+  ];
+  document.getElementById('sigGrid').innerHTML = items.map(([k, label, dir, note]) => {
+    const st = d.stats[k] && k === '0' ? d.stats[k] : v.stats[k] || { n: 0, total: 0 };
+    const [txt, cls] = v.monthly ? ['結算日不操作', 'none'] : dir;
+    return `<div class="sig-item"><div class="sig-name">${label}</div><div class="sig-dir ${cls}">${txt}</div>` +
+      (note && !v.monthly ? `<div class="sig-meta">${note}</div>` : '') +
+      `<div class="sig-meta">累計 ${st.total >= 0 ? '+' : '−'}${Math.abs(st.total).toLocaleString()} 元 · ${st.n}/100 筆</div></div>`;
+  }).join('');
+  document.getElementById('sigAsof').textContent =
+    `　（${v.date} ${atOpen ? '8:45 開盤版' : '清晨版'}）` + (v.through ? `　累計至 ${md(v.through)}` : '');
+  document.getElementById('sigFoot').textContent =
+    '9:05 第一公式正式記錄後換成正式值。夜盤殘差門檻 ±20 點（紙上追蹤規則），和 8:46 選擇權通知的門檻不同。' +
+    (v.trial ? `趨勢、夜盤殘差、雙確認的累計含 ${md(v.trial)} 收盤價試算。` : '') +
+    '1 口微台假設損益（已扣成本）；約 100 筆才有評估意義，回測無顯著優勢。';
+  card.style.display = '';
+}
+
 // 方向訊號小卡：訊號只在「今天」顯示；累計損益是 1 口微台假設值、已扣成本，樣本 100 筆才有評估意義
 function renderPaperSignals() {
   const d = PAPER_SIGNALS, card = document.getElementById('sigCard');
   if (!d) { card.style.display = 'none'; return; }
   const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
   const isToday = d.asof === today;
+  const v = SIGNAL_PREVIEW;
+  if (v && v.date === today && !isToday) { renderSignalPreview(v, d, card); return; }
   const names = [['1', '趨勢'], ['2', '夜盤殘差'], ['3', '雙確認'], ['0', '第一公式']];
   const word = { 1: ['做多', 'up'], '-1': ['做空', 'down'], 0: ['不交易', 'none'] };
   document.getElementById('sigGrid').innerHTML = names.map(([k, label]) => {

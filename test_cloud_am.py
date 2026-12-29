@@ -195,4 +195,43 @@ with tempfile.TemporaryDirectory() as d:
             setattr(ta, k, v)
 
 print("\n全部通過" if ok else "\n有項目失敗")
+# 5) 方向訊號預覽（06:51／8:46）：用假資料，不連網
+with tempfile.TemporaryDirectory() as d:
+    from datetime import timedelta
+    orig = (ta.HTML_FILE, ta.OPT_PAPER_FILE, ta.fetch_tx_close)
+    ta.HTML_FILE = Path(d) / "page.html"
+    ta.HTML_FILE.write_text(
+        'const PAPER_SIGNALS = {"asof": "2026-12-28", "status": "pending", "sig": {"1": -1, "2": -1, "3": -1, "0": 0},'
+        ' "stats": {"1": {"n": 1, "total": 0}, "2": {"n": 1, "total": 0}, "3": {"n": 1, "total": 0},'
+        ' "0": {"n": 1, "total": 0}}, "through": "2026-12-24", "px9": 100.0};\nconst SIGNAL_PREVIEW = null;\n',
+        encoding="utf-8")
+    ta.OPT_PAPER_FILE = Path(d) / "opt.csv"
+    ta.fetch_tx_close = lambda day, session: 90.0
+    try:
+        today = datetime(2026, 12, 29, 6, 50, tzinfo=T)
+        bars = {}
+        for i in range(1, 31):
+            day = (today - timedelta(days=i)).strftime("%Y/%m/%d")
+            row = [0, 0, 100.0 if i > 1 else 80.0, 1]
+            bars[day] = {"一般": {"202701": row, "202702": row}}
+        bars["2026/12/29"] = {"盤後": {"202701": [0, 0, 500.0, 1]}}
+        am = ta.signal_preview_am(today, bars)
+        check("清晨版趨勢做空", am["sig"], {"1": -1, "2": None, "3": None})
+        check("清晨版昨收與夜盤收盤", (am["prev_close"], am["night_close"]), (80.0, 500.0))
+        check("清晨版累計含前一日試算", (am["through"], am["trial"], am["stats"]["1"]["n"]), ("2026-12-28", "2026-12-28", 2))
+        check("第一公式不試算", am["stats"]["0"]["n"], 1)
+        check("沒有開盤列→不更新", ta.signal_preview_open(today), None)
+
+        def opened(px):
+            ta.OPT_PAPER_FILE.write_text(
+                f"date,open,night_close,prev_close,ma20\n2026-12-29,{px},500,80,99\n", encoding="utf-8")
+            return ta.signal_preview_open(today)["sig"]
+
+        check("開盤 -20 → 殘差、雙確認做空", opened(480), {"1": -1, "2": -1, "3": -1})
+        check("開盤 -19 → 不交易", opened(481), {"1": -1, "2": 0, "3": 0})
+        check("開盤 +20 → 與趨勢反向", opened(520), {"1": -1, "2": 1, "3": 0})
+        check("PAPER_SIGNALS 沒被改", ta.read_html_const("PAPER_SIGNALS")["asof"], "2026-12-28")
+    finally:
+        ta.HTML_FILE, ta.OPT_PAPER_FILE, ta.fetch_tx_close = orig
+
 sys.exit(0 if ok else 1)
