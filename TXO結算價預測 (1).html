@@ -2399,11 +2399,16 @@ function updateEnsembleCard(contractKey) {
   const hb = computeHistoricalBias(history, mp);
   const ns = NIGHT_IMPLIED[contractKey] ?? null;
   const ens = computeEnsemble(mp, pcp, oi, vw, hb, ns, weights);
-  // 主預測：夜盤隱含價；這個契約沒有夜盤資料才退回六法 Ensemble
-  const main = ns ?? ens;
+  // 判斷日盤資料是否比夜盤新：TAIFEX 同日期下，盤後(夜盤)收在 05:00、一般(日盤)收在 13:45，
+  // 所以交易日期 >= 夜盤日期代表「剛收完今日日盤、今晚夜盤尚未結束」，網頁主字改顯示最新日盤 PCP 隱含價（不影響清晨主預測與回測規則）。
+  const dayDate = (document.getElementById('headerDateVal')?.textContent || '').replace(/\s+/g, '');
+  const dayIsNewer = Boolean(pcp != null && dayDate && (!NIGHT_IMPLIED_DATE || dayDate >= NIGHT_IMPLIED_DATE));
+  // 主預測：清晨以夜盤隱含價為主；下午日盤收盤後以最新日盤 PCP 隱含價顯示；無夜盤則退回六法 Ensemble
+  const main = dayIsNewer ? pcp : (ns ?? ens);
 
   document.getElementById('ensembleLabel').textContent =
-    ns != null ? '▶ 主預測 · 夜盤隱含價' : '▶ 主預測 · 無夜盤資料，改用六法 ENSEMBLE';
+    dayIsNewer ? '▶ 日盤收盤最新 · PCP 隱含價'
+      : (ns != null ? '▶ 主預測 · 夜盤隱含價' : '▶ 主預測 · 無夜盤資料，改用六法 ENSEMBLE');
   document.getElementById('ensemblePrice').textContent = main ? main.toLocaleString() : '—';
   document.getElementById('ensembleRef').textContent = ens ? ens.toLocaleString() : '—';
   document.getElementById('ensembleSub').textContent =
@@ -2413,8 +2418,9 @@ function updateEnsembleCard(contractKey) {
   const bl = document.getElementById('baselineLine');
   if (BASELINE_NOW && BASELINE_NOW.value != null) {
     const gap = main != null ? main - BASELINE_NOW.value : null;
+    const gapLabel = dayIsNewer ? '日盤較今晨夜盤' : '主預測';
     bl.textContent = `簡單基準（${BASELINE_NOW.date} 台指期夜盤收盤）${BASELINE_NOW.value.toLocaleString()}` +
-      (gap != null ? ` · 主預測 ${gap >= 0 ? '+' : ''}${gap.toLocaleString()} 點` : '');
+      (gap != null ? ` · ${gapLabel} ${gap >= 0 ? '+' : ''}${gap.toLocaleString()} 點` : '');
     bl.style.display = '';
   } else {
     bl.style.display = 'none';
@@ -2432,7 +2438,12 @@ function updateEnsembleCard(contractKey) {
   }
 
   const conf = document.getElementById('ensembleConf');
-  if (ns != null) {
+  if (dayIsNewer) {
+    conf.textContent = `日盤收盤 ${dayDate} 最新（今晨夜盤 ${ns?.toLocaleString() || '—'} 尚未反映今日日盤；明晨 07:00 由新夜盤接手）`;
+    conf.style.background = 'rgba(79,195,247,0.10)';
+    conf.style.borderColor = 'rgba(79,195,247,0.35)';
+    conf.style.color = 'var(--blue)';
+  } else if (ns != null) {
     conf.textContent = NIGHT_IMPLIED_DATE ? `夜盤資料 ${NIGHT_IMPLIED_DATE}（清晨收盤）` : '夜盤資料（手動上傳的 CSV）';
     conf.style.background = 'rgba(0,229,160,0.08)';
     conf.style.borderColor = 'rgba(0,229,160,0.3)';
