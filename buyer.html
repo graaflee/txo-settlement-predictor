@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TXO 純買方策略總覽與互動試算</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --c1: #2563eb;
+      --c2: #0d9488;
+      --c3: #d97706;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --shadow: 0 1px 3px rgba(15, 23, 42, .06);
+    }
+    html.dark {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --c1: #60a5fa;
+      --c2: #2dd4bf;
+      --c3: #fbbf24;
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --shadow: 0 1px 3px rgba(0, 0, 0, .35);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 16px 40px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .header { border-bottom: 1px solid var(--border); padding-bottom: 14px; }
+    .header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+    h2 { margin: 0; font-size: 16px; font-weight: 700; }
+    .sub { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px;
+      background: var(--card); border: 1px solid var(--border); color: var(--muted);
+    }
+    .btn {
+      padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border); background: var(--card); color: var(--muted);
+      cursor: pointer; transition: all .15s;
+    }
+    .btn:hover { color: var(--fg); border-color: var(--muted); }
+    .btn.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; box-shadow: var(--shadow);
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 20px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-top: 4px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .scroll-x { width: 100%; overflow-x: auto; }
+    .sim-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; font-size: 12px; }
+    @media (max-width: 760px) { .sim-grid { grid-template-columns: 1fr; } }
+    label.field { display: flex; flex-direction: column; gap: 5px; }
+    .field-top { display: flex; justify-content: space-between; color: var(--muted); }
+    select, input[type="number"] {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; }
+    .sim-out {
+      border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 5px;
+      font-size: 12px; font-weight: 600; color: #fff;
+    }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; font-size: 12.5px; }
+    .list li { padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); }
+    code { padding: 1px 5px; border-radius: 4px; background: var(--card); border: 1px solid var(--border); font-size: 12px; }
+    .readout { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+    svg { display: block; user-select: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="header">
+      <div class="header-top">
+        <h1>TXO 純買方策略總覽與互動試算</h1>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <a href="./" class="btn" style="text-decoration:none;">← 結算價預測主面板</a>
+          <span class="pill">2021-02 ～ 2026-11 實測｜雲端自動更新</span>
+          <button id="theme-btn" class="btn" title="切換淺色/深色模式">切換深色模式</button>
+        </div>
+      </div>
+      <p class="sub">單口純買方、單日風險硬上限 ≤ 5,000 元、波動度標準化（ATR14）＋ 高權利金自動改價外，平常日與結算日分流作戰（由 opt_notice.py 每日 08:46 自動更新實盤追蹤）。</p>
+    </header>
+
+    <!-- Live Paper Tracking Section (Auto-synced daily at 08:46 by opt_notice.py) -->
+    <section class="card" id="live-section">
+      <div class="row-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2>〇、實盤紙上追蹤（2026-12-28 起・每日 08:46 自動更新）</h2>
+          <span id="live-updated" class="pill">尚未同步</span>
+        </div>
+        <span class="pill">來源：opt_buyer_paper.csv（與凍結的 paper_track.csv 分開）</span>
+      </div>
+
+      <div id="live-latest" class="sim-out" style="margin-bottom:14px;"></div>
+
+      <div class="kpi-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:14px;" id="live-kpis"></div>
+
+      <div class="scroll-x">
+        <table>
+          <thead>
+            <tr>
+              <th>日期</th>
+              <th>模式</th>
+              <th>ATR / 門檻</th>
+              <th>殘差</th>
+              <th>訊號</th>
+              <th>選約（價平→改價外）</th>
+              <th>8:46 買/賣(價差)</th>
+              <th>進/出場</th>
+              <th>結果</th>
+              <th>淨損益(元)</th>
+              <th>R 倍數</th>
+            </tr>
+          </thead>
+          <tbody id="live-tbody" class="mono"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">方案 3 累計淨損益（491 筆）</div>
+        <div class="kpi-val" style="color:var(--c1)">+430,557 元</div>
+        <div class="kpi-sub">原版 +259,881（+66%）</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">最大回撤 / 最差單日</div>
+        <div class="kpi-val" style="color:var(--c2)">42,247 元</div>
+        <div class="kpi-sub">最差 −5,062（原回撤 8.3萬）</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">等風險累計 R / t(R)</div>
+        <div class="kpi-val" style="color:var(--ok)">+176.8R / 3.51</div>
+        <div class="kpi-sub">2021–2026 連續 6 年正報酬</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">3 點/邊 滑價壓測</div>
+        <div class="kpi-val">+351,057 元</div>
+        <div class="kpi-sub">t(R) 仍守 2.67（原版 0.69）</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row-head">
+        <h2>一、每日 08:46 → 09:00 → 收盤 決策流程</h2>
+      </div>
+      <div class="scroll-x">
+        <svg viewBox="0 0 880 300" style="width:100%;min-width:660px;height:auto;" aria-label="每日決策流程圖">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" />
+            </marker>
+          </defs>
+          <rect x="12" y="102" width="168" height="92" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+          <text x="96" y="128" text-anchor="middle" fill="var(--primary)" font-size="13" font-weight="700">08:46 自動計算</text>
+          <text x="96" y="150" text-anchor="middle" fill="var(--fg)" font-size="12">① 夜盤殘差 = 開盤 − 05:00</text>
+          <text x="96" y="169" text-anchor="middle" fill="var(--fg)" font-size="12">② 門檻 = 0.10 × ATR14</text>
+          <text x="96" y="186" text-anchor="middle" fill="var(--muted)" font-size="12">③ 趨勢 = 昨收 vs MA20</text>
+
+          <line x1="180" y1="148" x2="225" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+
+          <polygon points="310,98 395,148 310,198 225,148" fill="var(--bg)" stroke="var(--primary)" stroke-width="1.8" />
+          <text x="310" y="143" text-anchor="middle" fill="var(--fg)" font-size="12" font-weight="700">今天是否為</text>
+          <text x="310" y="161" text-anchor="middle" fill="var(--primary)" font-size="12" font-weight="700">TXO 結算日？</text>
+
+          <path d="M 310 98 L 310 58 L 430 58" fill="none" stroke="var(--c2)" stroke-width="1.8" marker-end="url(#arr)" />
+          <text x="368" y="49" text-anchor="middle" fill="var(--c2)" font-size="12" font-weight="600">否（平常日）</text>
+
+          <rect x="434" y="14" width="206" height="96" rx="10" fill="var(--bg)" stroke="var(--c2)" stroke-width="1.5" />
+          <text x="537" y="36" text-anchor="middle" fill="var(--c2)" font-size="13" font-weight="700">次近到期・雙確認</text>
+          <text x="537" y="56" text-anchor="middle" fill="var(--fg)" font-size="12">條件：趨勢與殘差同向</text>
+          <text x="537" y="75" text-anchor="middle" fill="var(--fg)" font-size="12">9:00 買 1 口「非當日到期」</text>
+          <text x="537" y="94" text-anchor="middle" fill="var(--muted)" font-size="12">權利金 ≤ 333點（超額改價外）</text>
+
+          <line x1="640" y1="62" x2="674" y2="62" stroke="var(--c2)" stroke-width="1.5" marker-end="url(#arr)" />
+
+          <rect x="678" y="14" width="190" height="96" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+          <text x="773" y="36" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">出場（控風險＋留肥尾）</text>
+          <text x="773" y="58" text-anchor="middle" fill="var(--err)" font-size="12" font-weight="600">停損：成交價 −30%（≤5,000）</text>
+          <text x="773" y="77" text-anchor="middle" fill="var(--ok)" font-size="12" font-weight="600">停利：不設上限</text>
+          <text x="773" y="95" text-anchor="middle" fill="var(--muted)" font-size="12">沒停損抱到 13:40 平倉</text>
+
+          <path d="M 310 198 L 310 238 L 430 238" fill="none" stroke="var(--c1)" stroke-width="1.8" marker-end="url(#arr)" />
+          <text x="368" y="255" text-anchor="middle" fill="var(--c1)" font-size="12" font-weight="600">是（週三W/週五F/月選）</text>
+
+          <rect x="434" y="186" width="206" height="96" rx="10" fill="var(--bg)" stroke="var(--c1)" stroke-width="1.5" />
+          <text x="537" y="208" text-anchor="middle" fill="var(--c1)" font-size="13" font-weight="700">0DTE・夜盤殘差</text>
+          <text x="537" y="228" text-anchor="middle" fill="var(--fg)" font-size="12">條件：|殘差| ≥ 0.10×ATR</text>
+          <text x="537" y="247" text-anchor="middle" fill="var(--fg)" font-size="12">9:00 買 1 口「當日到期」</text>
+          <text x="537" y="266" text-anchor="middle" fill="var(--muted)" font-size="12">權利金 ≤ 100點（超額改價外）</text>
+
+          <line x1="640" y1="234" x2="674" y2="234" stroke="var(--c1)" stroke-width="1.5" marker-end="url(#arr)" />
+
+          <rect x="678" y="186" width="190" height="96" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+          <text x="773" y="208" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">出場（免洗盤＋零平倉費）</text>
+          <text x="773" y="230" text-anchor="middle" fill="var(--warn)" font-size="12" font-weight="600">不設盤中停損（防0DTE洗出）</text>
+          <text x="773" y="249" text-anchor="middle" fill="var(--ok)" font-size="12" font-weight="600">直接抱到 13:30 官方結算</text>
+          <text x="773" y="267" text-anchor="middle" fill="var(--muted)" font-size="12">最大虧損鎖死在權利金 ≤5,000</text>
+        </svg>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row-head">
+        <h2>二、互動式「今日 08:46 選約與停損試算器」</h2>
+        <div class="btn-group">
+          <button id="preset-normal" class="btn">套用平常日範例</button>
+          <button id="preset-0dte" class="btn">套用結算日範例</button>
+          <button id="preset-1228" class="btn">套用 12/28 實盤</button>
+        </div>
+      </div>
+
+      <div class="sim-grid">
+        <label class="field">
+          <span class="field-top">今日類型</span>
+          <select id="sim-mode">
+            <option value="normal">平常日（次近到期・雙確認）</option>
+            <option value="settle">結算日（週三W/週五F/月選・0DTE）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-top">MA20 趨勢方向（昨收 vs MA20）</span>
+          <select id="sim-trend">
+            <option value="1">偏多（昨收 &gt; MA20）</option>
+            <option value="-1" selected>偏空（昨收 &lt; MA20）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-top">單日風險預算上限（元）</span>
+          <input id="sim-budget" type="number" step="500" min="2000" max="15000" value="5000" class="mono" />
+        </label>
+        <label class="field">
+          <span class="field-top"><span>ATR14（前日為止）</span><b id="v-atr" class="mono" style="color:var(--fg)">1,450 點</b></span>
+          <input id="sim-atr" type="range" min="150" max="2200" step="10" value="1450" />
+        </label>
+        <label class="field">
+          <span class="field-top"><span>夜盤殘差（8:45開 − 05:00收）</span><b id="v-resid" class="mono" style="color:var(--fg)">-227 點</b></span>
+          <input id="sim-resid" type="range" min="-600" max="600" step="5" value="-227" />
+        </label>
+        <label class="field">
+          <span class="field-top"><span>8:46 價平權利金（點）</span><b id="v-atm" class="mono" style="color:var(--fg)">460 點</b></span>
+          <input id="sim-atm" type="range" min="40" max="900" step="5" value="460" />
+        </label>
+      </div>
+
+      <div id="sim-out" class="sim-out"></div>
+    </section>
+
+    <section class="card">
+      <div class="row-head">
+        <h2>三、2021–2026 真實回測數據圖表</h2>
+        <div class="btn-group">
+          <button data-view="ntd" class="btn vbtn">累計金額(元)</button>
+          <button data-view="r" class="btn vbtn">等風險曲線(R)</button>
+          <button data-view="split" class="btn vbtn">平常日 vs 0DTE 分拆</button>
+          <button data-view="dd" class="btn vbtn">回撤曲線(元)</button>
+          <button data-view="slip" class="btn vbtn">滑價壓測(t值)</button>
+        </div>
+      </div>
+      <div id="main-readout" class="readout mono"></div>
+      <div class="scroll-x">
+        <svg id="main-svg" viewBox="0 0 840 300" style="width:100%;min-width:560px;height:auto;"></svg>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <section class="card">
+        <div class="row-head"><h2>四、2021–2026 逐年績效對照（名目元 / R 倍數）</h2></div>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th>年份</th>
+                <th>原版 50/75+150</th>
+                <th>方案1 統一版</th>
+                <th style="color:var(--c1)">方案3（上線版）</th>
+              </tr>
+            </thead>
+            <tbody id="yearly-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row-head"><h2>五、為什麼做這些改動？（淘汰清單）</h2></div>
+        <ul class="list">
+          <li><b style="color:var(--err)">✗ 淘汰「固定 50/75 + 50/150」</b>：過早停利砍掉買方肥尾；且兩口成本讓滑價升到 2 點時 t 值立刻跌破 1.4。</li>
+          <li><b style="color:var(--err)">✗ 淘汰「移保本 / 移動停利」</b>：盤中回檔雜訊太大，把趨勢大行情甩下車，回測全數遜於不停利。</li>
+          <li><b style="color:var(--err)">✗ 淘汰「結算日 0DTE 設 −30% 停損」</b>：0DTE 盤中 Gamma 洗盤劇烈，82% 單子被掃出場；改買總權利金 ≤ 5,000 元抱結算，省平倉費且績效翻倍。</li>
+          <li><b style="color:var(--err)">✗ 淘汰「鐵禿鷹 / 盤中追突破」</b>：實測 365 個結算日雙邊賣方幾乎年年虧（−9萬～−19萬），盤中追突破亦大虧（−12萬）。</li>
+          <li><b style="color:var(--warn)">⚠️ 必記警語（保持清醒）</b>：方向訊號（夜盤殘差）屬樣本內研究，且盤中權利金採 Black-76 推算；目前最重要的就是用 <code>opt_buyer_paper.csv</code> 累積樣本外實價驗證。</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    // Theme toggle
+    const themeBtn = document.getElementById("theme-btn");
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.documentElement.classList.add("dark");
+      themeBtn.textContent = "切換淺色模式";
+    }
+    themeBtn.onclick = () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      themeBtn.textContent = dark ? "切換淺色模式" : "切換深色模式";
+    };
+
+    /* LIVE_PAPER_DATA_START */
+    const LIVE_PAPER = {"updated_at": "2026-12-29 09:09", "rows": [{"date": "2026-12-28", "mode": "settle_0dte", "settle_type": "結算日", "expiry": "", "atr14": "1555.3", "resid_min": "155.5", "prev_close": "38306", "ma20": "38993.2", "night_close": "37988", "open": "37966", "resid": "-22", "r1": "-1", "r2": "0", "direction": "0", "side": "", "atm_strike": "", "atm_px": "", "pick_strike": "", "is_otm": "", "pick_last": "", "pick_bid": "", "pick_ask": "", "pick_vol": "", "sl_pct": "0", "est_sl_px": "", "est_max_risk_ntd": "", "note": "", "status": "no_trade", "entry_px": "", "exit_px": "", "exit_reason": "無交易", "settle_fsp": "", "net_pts": "", "net_ntd": "", "r_mult": "", "data_src": ""}, {"date": "2026-12-29", "mode": "normal_next", "settle_type": "", "expiry": "", "atr14": "1529.3", "resid_min": "152.9", "prev_close": "37980", "ma20": "38924.1", "night_close": "38627", "open": "38720", "resid": "93", "r1": "-1", "r2": "0", "direction": "0", "side": "", "atm_strike": "", "atm_px": "", "pick_strike": "", "is_otm": "", "pick_last": "", "pick_bid": "", "pick_ask": "", "pick_vol": "", "sl_pct": "0.30", "est_sl_px": "", "est_max_risk_ntd": "", "note": "", "status": "no_trade", "entry_px": "", "exit_px": "", "exit_reason": "無交易", "settle_fsp": "", "net_pts": "", "net_ntd": "", "r_mult": "", "data_src": ""}]};
+    /* LIVE_PAPER_DATA_END */
+
+    function renderLivePaper() {
+      const upd = document.getElementById("live-updated");
+      const latestBox = document.getElementById("live-latest");
+      const kpiBox = document.getElementById("live-kpis");
+      const tbody = document.getElementById("live-tbody");
+      const rows = (LIVE_PAPER && Array.isArray(LIVE_PAPER.rows)) ? LIVE_PAPER.rows : [];
+      upd.textContent = LIVE_PAPER && LIVE_PAPER.updated_at ? `最後同步：${LIVE_PAPER.updated_at}` : "尚未同步";
+
+      if (!rows.length) {
+        latestBox.innerHTML = `<div style="color:var(--muted)">目前尚無實盤紙上追蹤紀錄；每日 08:46 <code>opt_notice.py</code> 執行後會自動寫入。</div>`;
+        kpiBox.innerHTML = "";
+        tbody.innerHTML = "";
+        return;
+      }
+
+      const last = rows[rows.length - 1];
+      const modeLbl = r => r.mode === "settle_0dte" ? (r.settle_type || "結算日") + " 0DTE" : (r.mode === "skip_monthly" ? "月結算略過" : "平常日・次近");
+      const dir = Number(last.direction || 0);
+      const badgeColor = dir === 1 ? "var(--err)" : (dir === -1 ? "var(--ok)" : "var(--muted)");
+      const badgeText = dir === 0 ? "今天不做" : `買 ${last.side}（${dir === 1 ? "偏多" : "偏空"}）`;
+      const trendWord = Number(last.r1) === 1 ? "偏多" : (Number(last.r1) === -1 ? "偏空" : "持平");
+      const residNum = last.resid !== "" ? Number(last.resid) : null;
+      const residStr = residNum !== null ? `${residNum >= 0 ? "+" : ""}${residNum.toLocaleString("en-US")} 點` : "無資料";
+
+      let detailLine = `ATR14 = <b>${last.atr14 || "—"}</b>（門檻 ±${last.resid_min || "—"} 點）｜MA20 趨勢：<b>${trendWord}</b>｜夜盤殘差：<b>${residStr}</b>`;
+      let strikeLine = "";
+      if (dir !== 0) {
+        const otmTag = last.is_otm === "1" ? `改價外 ${last.pick_strike}（價平 ${last.atm_strike} / ${last.atm_px}點）` : `價平 ${last.pick_strike || "—"}`;
+        const spread = (last.pick_ask && last.pick_bid) ? (Number(last.pick_ask) - Number(last.pick_bid)) : null;
+        strikeLine = `<div style="font-size:12.5px;">選約：<b>${last.expiry || ""} ${otmTag} ${last.side}</b>｜8:46 買/賣：${last.pick_bid || "—"}/${last.pick_ask || "—"}${spread !== null ? `（價差 ${spread.toFixed(1)} 點）` : ""}｜預估最大風險：${last.est_max_risk_ntd ? Number(last.est_max_risk_ntd).toLocaleString("en-US") + " 元" : "—"}</div>`;
+      }
+      latestBox.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <span class="badge" style="background:${badgeColor}">${badgeText}</span>
+          <b>${last.date}（${modeLbl(last)}）</b>
+          <span style="font-size:12px;color:var(--muted)">狀態：${last.status === "settled" ? "已結算" : (last.status === "pending" ? "待隔日結算" : "無交易")}</span>
+        </div>
+        <div style="font-size:12.5px;">${detailLine}</div>
+        ${strikeLine}`;
+
+      function bucketStats(filterFn, title, accent) {
+        const sub = rows.filter(filterFn);
+        const sigs = sub.filter(r => Number(r.direction || 0) !== 0);
+        const settled = sigs.filter(r => r.status === "settled" && r.net_ntd !== "");
+        const totNtd = settled.reduce((a, r) => a + Number(r.net_ntd || 0), 0);
+        const totR = settled.reduce((a, r) => a + Number(r.r_mult || 0), 0);
+        const wins = settled.filter(r => Number(r.net_ntd || 0) > 0).length;
+        const winTxt = settled.length ? `${Math.round(wins / settled.length * 100)}%` : "—";
+        const ntdTxt = settled.length ? `${totNtd >= 0 ? "+" : ""}${Math.round(totNtd).toLocaleString("en-US")} 元` : "尚無已結算";
+        const rTxt = settled.length ? `${totR >= 0 ? "+" : ""}${totR.toFixed(1)}R｜勝率 ${winTxt}` : `觀察 ${sub.length} 天｜觸發 ${sigs.length} 筆`;
+        return `<div style="padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);">
+          <div class="kpi-label">${title}</div>
+          <div class="kpi-val" style="font-size:17px;color:${accent}">${ntdTxt}</div>
+          <div class="kpi-sub">${rTxt}（已結算 ${settled.length} 筆）</div>
+        </div>`;
+      }
+
+      kpiBox.innerHTML =
+        bucketStats(() => true, "實盤合計（2026-12-28 起）", "var(--c1)") +
+        bucketStats(r => r.mode === "normal_next", "平常日・次近到期（獨立記帳）", "var(--c2)") +
+        bucketStats(r => r.mode === "settle_0dte", "結算日・0DTE 抱結算（獨立記帳）", "var(--c3)");
+
+      tbody.innerHTML = [...rows].reverse().map(r => {
+        const d = Number(r.direction || 0);
+        const sigTxt = d === 0 ? `<span style="color:var(--muted)">不做</span>` : `<b style="color:${d === 1 ? "var(--err)" : "var(--ok)"}">買 ${r.side}</b>`;
+        const pickTxt = d === 0 ? "—" : (r.is_otm === "1" ? `${r.atm_strike}→<b>${r.pick_strike}</b>` : `${r.pick_strike || "—"}`);
+        const baTxt = (r.pick_bid || r.pick_ask)
+          ? `${r.pick_bid || "—"}/${r.pick_ask || "—"}${r.pick_ask && r.pick_bid ? `(${(Number(r.pick_ask) - Number(r.pick_bid)).toFixed(0)})` : ""}`
+          : "—";
+        const ioTxt = r.entry_px ? `${r.entry_px}→${r.exit_px || "—"}` : "—";
+        const resTxt = r.status === "pending" ? `<span style="color:var(--warn)">待結算</span>` : (r.exit_reason || "—");
+        const ntdVal = r.net_ntd !== "" ? Number(r.net_ntd) : null;
+        const ntdCell = ntdVal !== null
+          ? `<b style="color:${ntdVal >= 0 ? "var(--ok)" : "var(--err)"}">${ntdVal >= 0 ? "+" : ""}${Math.round(ntdVal).toLocaleString("en-US")}</b>`
+          : "—";
+        const rCell = r.r_mult !== "" ? `${Number(r.r_mult) >= 0 ? "+" : ""}${Number(r.r_mult).toFixed(2)}R` : "—";
+        const rNum = r.resid !== "" ? Number(r.resid) : null;
+        const rStr = rNum !== null ? `${rNum >= 0 ? "+" : ""}${rNum}` : "—";
+        return `<tr>
+          <td style="font-weight:600">${r.date}</td>
+          <td>${modeLbl(r)}</td>
+          <td>${r.atr14 ? Math.round(Number(r.atr14)) : "—"} / ±${r.resid_min ? Math.round(Number(r.resid_min)) : "—"}</td>
+          <td>${rStr}</td>
+          <td>${sigTxt}</td>
+          <td>${pickTxt}</td>
+          <td>${baTxt}</td>
+          <td>${ioTxt}</td>
+          <td>${resTxt}</td>
+          <td>${ntdCell}</td>
+          <td>${rCell}</td>
+        </tr>`;
+      }).join("");
+    }
+    renderLivePaper();
+
+    const D = {
+      months: ["2021-02","2021-03","2021-04","2021-05","2021-06","2021-07","2021-08","2021-09","2021-10","2021-11","2021-12","2022-01","2022-02","2022-03","2022-04","2022-05","2022-06","2022-07","2022-08","2022-09","2022-10","2022-11","2022-12","2023-01","2023-02","2023-03","2023-04","2023-05","2023-06","2023-07","2023-08","2023-09","2023-10","2023-11","2023-12","2024-01","2024-02","2024-03","2024-04","2024-05","2024-06","2024-07","2024-08","2024-09","2024-10","2024-11","2024-12","2025-01","2025-02","2025-03","2025-04","2025-05","2025-06","2025-07","2025-08","2025-09","2025-10","2025-11","2025-12","2026-01","2026-02","2026-03","2026-04","2026-05","2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"],
+      curves: {
+        orig: {
+          ntd: [-6837,-31445,-21812,-15237,-5676,-16736,-6397,-8135,13094,2288,1941,-3530,7382,8956,2785,10465,40992,52413,57269,54543,43782,72530,75504,73764,83484,78863,72735,71486,72181,64074,58298,71846,63196,63380,61521,66529,65628,98693,121306,116997,128846,117907,122810,127960,116928,88989,100412,105055,101671,117656,116917,109074,97651,92140,114360,107410,102835,100792,115604,154278,176257,165699,226354,288839,273599,241958,222326,229130,265562,259881],
+          r: [-1.4,-6.3,-4.4,-3.0,-1.1,-3.3,-1.3,-1.6,2.6,0.5,0.4,-0.7,1.5,1.8,0.6,2.1,8.2,10.5,11.5,10.9,8.8,14.5,15.1,14.8,16.7,15.8,14.5,14.3,14.4,12.8,11.7,14.1,12.4,12.4,12.0,13.3,13.2,19.8,24.5,23.6,26.0,23.8,24.8,25.8,23.6,18.0,20.3,21.2,20.6,23.8,23.6,22.0,19.8,18.7,23.1,21.7,20.8,20.4,23.4,31.1,35.5,33.4,45.5,58.0,55.0,48.6,44.7,46.1,53.3,52.2],
+          dd: [-6837,-31445,-21812,-15237,-5676,-16736,-6397,-8135,0,-10806,-11153,-16624,-5712,-4138,-10309,-2629,0,0,0,-2725,-13487,0,0,-1741,0,-4620,-10749,-11997,-11302,-19410,-25186,-11638,-20288,-20104,-21963,-16955,-17856,0,0,-4309,0,-10938,-6036,-886,-11918,-39857,-28434,-23791,-27175,-11190,-11929,-19771,-31195,-36706,-14486,-21436,-26011,-28053,-13242,0,0,-10558,0,0,-15240,-46881,-66512,-59709,-23277,-28957]
+        },
+        p1: {
+          ntd: [-4954,-15283,-16462,2671,-1241,-2029,4164,2640,12715,9566,13985,9994,19142,21204,18967,22050,38427,50128,53153,52516,47930,64829,65717,68792,72854,71099,65397,64570,63635,58512,55435,63272,59265,56862,59221,61532,57351,79388,100541,94380,93659,82657,156133,155242,150739,145964,146927,143791,141936,146853,160513,157294,143032,137265,146590,138600,157139,149105,146306,169214,195250,203014,238772,283736,278987,325710,302216,301238,336620,338031],
+          r: [-2.1,-8.3,-9.7,-5.3,-8.0,-8.5,-5.1,-7.3,-0.6,-2.9,-1.7,-4.2,0.3,0.3,-1.2,4.8,14.5,21.9,23.0,24.1,24.0,35.5,36.1,38.0,39.9,38.9,34.9,34.0,33.1,30.0,27.8,31.9,33.1,30.8,35.0,39.2,36.7,50.7,71.5,68.8,67.2,61.9,79.2,79.2,76.7,74.6,74.5,73.6,71.9,73.4,76.6,76.7,72.1,68.7,75.9,71.8,78.7,75.6,74.4,85.9,96.3,98.1,116.1,126.0,124.8,136.9,131.8,131.1,139.5,139.8],
+          dd: [-4954,-15283,-16462,0,-3912,-4700,0,-1524,0,-3149,0,-3991,0,0,-2238,0,0,0,0,-636,-5222,0,0,0,0,-1756,-7457,-8284,-9220,-14343,-17419,-9582,-13589,-15992,-13633,-11323,-15503,0,0,-6161,-6882,-17884,0,-891,-5394,-10169,-9206,-12342,-14197,-9280,0,-3219,-17480,-23247,-13923,-21912,-3374,-11408,-14207,0,0,0,0,0,-4749,0,-23495,-24472,0,0]
+        },
+        p3: {
+          ntd: [-3017,-14392,-13244,7619,5248,482,23454,24926,30236,24498,41166,42126,52164,56417,54639,55411,78160,91284,101487,103004,95099,118115,119547,120908,129915,125779,118240,117672,115839,110982,122055,129073,131512,124979,126488,134834,128224,148481,178177,175740,178586,175792,260000,255543,247939,234564,233760,233738,231883,236396,243465,240844,240772,230997,258278,273176,297957,277825,283175,301590,327666,356033,363620,385290,386372,431543,400602,393490,414605,430557],
+          r: [-1.8,-8.4,-8.8,-5.0,-7.3,-8.8,-1.4,-1.6,3.0,-0.6,5.5,5.5,10.5,11.3,10.4,15.3,26.1,34.6,38.5,40.5,38.4,53.1,54.0,55.2,58.8,56.8,51.7,50.8,49.3,46.4,52.0,55.3,61.4,56.2,59.9,68.6,65.6,78.6,103.9,102.9,102.4,99.1,118.3,117.3,114.3,110.3,109.8,109.4,107.8,108.7,109.6,109.6,108.8,104.5,119.2,123.7,132.0,126.5,128.2,138.1,149.4,157.8,158.3,162.7,161.8,177.5,170.2,168.6,173.4,176.8],
+          dd: [-3017,-14392,-13244,0,-2370,-7137,0,0,0,-5738,0,0,0,0,-1779,-1006,0,0,0,0,-7905,0,0,0,0,-4137,-11676,-12243,-14076,-18933,-7860,-842,0,-6532,-5024,0,-6610,0,0,-2437,0,-2794,0,-4458,-12062,-25436,-26240,-26262,-28117,-23605,-16535,-19157,-19228,-29003,-1722,0,0,-20133,-14783,0,0,0,0,0,0,0,-30941,-38053,-16939,-986]
+        },
+        p3_norm: { ntd: [-4954,-15283,-14190,-15263,-19175,-19963,-14945,-16469,-6393,-9542,-5123,-7126,2023,4085,1847,4930,15905,15122,18147,17793,18845,30140,29713,32788,36850,37262,33440,33572,32138,28237,25161,33424,34400,31996,34255,36565,34176,54997,76150,69989,69268,61809,135286,134395,131551,117567,120594,119995,118140,123056,117313,118488,104227,98460,112449,104460,116450,112118,111055,123250,136644,139515,117950,130277,130450,133938,110443,111609,143232,133439] },
+        p3_0dte: { ntd: [1937,891,946,22882,24424,20445,38399,41395,36629,34040,46289,49252,50141,52333,52792,50481,62254,76162,83340,85211,76254,87975,89833,88119,93065,88517,84799,84100,83701,82745,96895,95649,97112,92983,92233,98268,94047,93485,102027,105751,109318,113983,124715,121148,116388,116997,113166,113743,113743,113339,126152,122355,136545,132537,145829,168716,181508,165707,172120,178340,191022,216518,245670,255012,255921,297606,290159,281882,271373,297118] }
+      },
+      yearly: [
+        { y: "2021", orig: [1941, 0.4], p1: [13985, -1.7], p3: [41166, 5.5] },
+        { y: "2022", orig: [73564, 14.7], p1: [51732, 37.7], p3: [78381, 48.5] },
+        { y: "2023", orig: [-13983, -3.1], p1: [-6496, -1.0], p3: [6941, 6.0] },
+        { y: "2024", orig: [38890, 8.3], p1: [87706, 39.5], p3: [107272, 49.8] },
+        { y: "2025", orig: [15193, 3.0], p1: [-621, -0.2], p3: [49414, 18.4] },
+        { y: "2026", orig: [144277, 28.9], p1: [191725, 65.4], p3: [147382, 48.6] }
+      ],
+      slip: {
+        labels: ["1點/邊(原假設)", "2點/邊", "3點/邊"],
+        orig: [2.10, 1.39, 0.69],
+        p1: [2.95, 2.53, 2.11],
+        p3: [3.51, 3.09, 2.67]
+      }
+    };
+
+    // Yearly table
+    const fmtPair = ([ntd, r]) => {
+      const sign = ntd >= 0 ? "+" : "", rSign = r >= 0 ? "+" : "";
+      const style = ntd < 0 ? "color:var(--err)" : "";
+      return `<span style="${style}">${sign}${ntd.toLocaleString("en-US")}</span> <span style="color:var(--muted)">(${rSign}${r.toFixed(1)}R)</span>`;
+    };
+    document.getElementById("yearly-tbody").innerHTML = D.yearly.map(row =>
+      `<tr><td style="font-weight:700">${row.y}</td><td>${fmtPair(row.orig)}</td><td>${fmtPair(row.p1)}</td><td style="font-weight:700">${fmtPair(row.p3)}</td></tr>`
+    ).join("");
+
+    // Simulator
+    const els = {
+      mode: document.getElementById("sim-mode"),
+      trend: document.getElementById("sim-trend"),
+      budget: document.getElementById("sim-budget"),
+      atr: document.getElementById("sim-atr"),
+      resid: document.getElementById("sim-resid"),
+      atm: document.getElementById("sim-atm"),
+      vAtr: document.getElementById("v-atr"),
+      vResid: document.getElementById("v-resid"),
+      vAtm: document.getElementById("v-atm"),
+      out: document.getElementById("sim-out")
+    };
+
+    function updateSim() {
+      const mode = els.mode.value;
+      const trend = Number(els.trend.value);
+      const budget = Math.max(1000, Number(els.budget.value) || 5000);
+      const atr = Number(els.atr.value);
+      const resid = Number(els.resid.value);
+      const atm = Number(els.atm.value);
+      els.vAtr.textContent = `${atr.toLocaleString("en-US")} 點`;
+      els.vResid.textContent = `${resid >= 0 ? "+" : ""}${resid} 點`;
+      els.vAtm.textContent = `${atm} 點`;
+
+      const thr = Math.round(atr * 0.10 * 10) / 10;
+      const r2 = Math.abs(resid) >= thr ? (resid > 0 ? 1 : -1) : 0;
+      const isSettle = mode === "settle";
+      const dir = isSettle ? r2 : (trend === r2 ? r2 : 0);
+
+      if (dir === 0) {
+        const why = r2 === 0
+          ? `|夜盤殘差| (${Math.abs(resid)} 點) 小於門檻 0.10 × ATR14 (${thr} 點)`
+          : `平常日要求趨勢與夜盤殘差同向，目前兩者反向`;
+        els.out.innerHTML = `<div style="font-weight:700;color:var(--muted)">結論：今天不做（空手觀望）</div>
+          <div style="font-size:12.5px;color:var(--muted)">原因：${why}。</div>`;
+        return;
+      }
+
+      const side = dir === 1 ? "Call（偏多）" : "Put（偏空）";
+      const maxPrem = isSettle ? (budget / 50) : (budget / 50 / 0.30);
+      const needOtm = atm > maxPrem;
+      const effPrem = needOtm ? Math.floor(maxPrem * 0.92) : atm;
+
+      if (isSettle) {
+        els.out.innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <span class="badge" style="background:var(--c1)">結算日 0DTE 觸發</span>
+            <b>9:00 買 1 口當日到期 ${side}</b>
+          </div>
+          <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
+            <div>・殘差門檻：±${thr} 點（實際 ${resid >= 0 ? "+" : ""}${resid} 點，通過）</div>
+            <div>・選約上限：權利金 ≤ <b>${Math.floor(maxPrem)} 點</b>（鎖死最大虧損 ≤ ${budget.toLocaleString("en-US")} 元）</div>
+            <div>・選約結果：${needOtm
+              ? `<b style="color:var(--warn)">價平 ${atm} 點超額 → 往價外挑第一個 ≤ ${Math.floor(maxPrem)} 點的有量履約價</b>（假設選到 ${effPrem} 點，權利金約 ${(effPrem * 50).toLocaleString("en-US")} 元）`
+              : `<b style="color:var(--ok)">價平 ${atm} 點在上限內 → 直接買價平</b>（權利金 ${(atm * 50).toLocaleString("en-US")} 元）`}</div>
+            <div>・出場規則：<b>不設盤中停損、不設停利</b>，直接抱到 13:30 官方結算。</div>
+          </div>`;
+      } else {
+        const slPx = Math.round(effPrem * 0.70 * 10) / 10;
+        const slNtd = Math.round(effPrem * 0.30 * 50);
+        els.out.innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <span class="badge" style="background:var(--c2)">平常日雙確認觸發</span>
+            <b>9:00 買 1 口次近到期 ${side}</b>
+          </div>
+          <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
+            <div>・殘差門檻：±${thr} 點（實際 ${resid >= 0 ? "+" : ""}${resid} 點，與 MA20 趨勢同向）</div>
+            <div>・選約上限：權利金 ≤ <b>${Math.floor(maxPrem)} 點</b>（確保 −30% 停損 ≤ ${budget.toLocaleString("en-US")} 元）</div>
+            <div>・選約結果：${needOtm
+              ? `<b style="color:var(--warn)">價平 ${atm} 點超額 → 往價外挑第一個 ≤ ${Math.floor(maxPrem)} 點的有量履約價</b>（假設選到 ${effPrem} 點，權利金約 ${(effPrem * 50).toLocaleString("en-US")} 元）`
+              : `<b style="color:var(--ok)">價平 ${atm} 點在上限內 → 直接買價平</b>（權利金 ${(atm * 50).toLocaleString("en-US")} 元）`}</div>
+            <div>・出場規則：進場後掛 <b style="color:var(--err)">${slPx} 點停損（−30%，約虧 ${slNtd.toLocaleString("en-US")} 元）</b>，<b>不設停利</b>，沒停損抱到 13:40 平倉。</div>
+          </div>`;
+      }
+    }
+
+    ["change", "input"].forEach(ev => {
+      Object.values(els).forEach(n => { if (n && (n.tagName === "INPUT" || n.tagName === "SELECT")) n.addEventListener(ev, updateSim); });
+    });
+    document.getElementById("preset-normal").onclick = () => { els.mode.value = "normal"; els.trend.value = "-1"; els.atr.value = 1450; els.resid.value = -227; els.atm.value = 460; els.budget.value = 5000; updateSim(); };
+    document.getElementById("preset-0dte").onclick = () => { els.mode.value = "settle"; els.trend.value = "-1"; els.atr.value = 1450; els.resid.value = 210; els.atm.value = 195; els.budget.value = 5000; updateSim(); };
+    document.getElementById("preset-1228").onclick = () => { els.mode.value = "settle"; els.trend.value = "-1"; els.atr.value = 1555; els.resid.value = -22; els.atm.value = 210; els.budget.value = 5000; updateSim(); };
+    updateSim();
+
+    // Main Chart
+    let view = "ntd";
+    const mainSvg = document.getElementById("main-svg");
+    const mainReadout = document.getElementById("main-readout");
+    function svgEl(tag, attrs = {}, text = "") {
+      const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      if (text) n.textContent = text;
+      return n;
+    }
+
+    function drawMain() {
+      document.querySelectorAll(".vbtn").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+      mainSvg.innerHTML = "";
+      const W = 840, H = 300, pad = { l: 64, r: 20, t: 20, b: 30 };
+      const cw = W - pad.l - pad.r, ch = H - pad.t - pad.b;
+
+      if (view === "slip") {
+        const yOf = v => pad.t + (1 - v / 4.0) * ch;
+        [0, 1, 2, 3, 4].forEach(v => {
+          const y = yOf(v);
+          const isSig = v === 2;
+          mainSvg.appendChild(svgEl("line", { x1: pad.l, y1: y, x2: W - pad.r, y2: y, stroke: isSig ? "var(--warn)" : "var(--border)", "stroke-width": isSig ? 1.5 : 1, "stroke-dasharray": isSig ? "5,4" : "3,3" }));
+          mainSvg.appendChild(svgEl("text", { x: pad.l - 8, y: y + 4, "text-anchor": "end", fill: isSig ? "var(--warn)" : "var(--muted)", "font-size": 12 }, `t=${v}`));
+        });
+        mainSvg.appendChild(svgEl("text", { x: W - pad.r - 4, y: yOf(2) - 6, "text-anchor": "end", fill: "var(--warn)", "font-size": 12 }, "統計顯著線 (t=2.0)"));
+
+        const groupW = cw / 3, barW = 42, gap = 12;
+        const keys = [
+          { k: "orig", c: "var(--muted)", op: 0.55 },
+          { k: "p1", c: "var(--c2)", op: 0.9 },
+          { k: "p3", c: "var(--c1)", op: 1.0 }
+        ];
+        D.slip.labels.forEach((lb, gi) => {
+          const gx = pad.l + gi * groupW + (groupW - (3 * barW + 2 * gap)) / 2;
+          keys.forEach((s, bi) => {
+            const v = D.slip[s.k][gi];
+            const x = gx + bi * (barW + gap);
+            const y = yOf(v);
+            mainSvg.appendChild(svgEl("rect", { x, y, width: barW, height: yOf(0) - y, rx: 4, fill: s.c, opacity: s.op }));
+            mainSvg.appendChild(svgEl("text", { x: x + barW / 2, y: y - 5, "text-anchor": "middle", fill: s.c, "font-size": 12, "font-weight": "700" }, v.toFixed(2)));
+          });
+          mainSvg.appendChild(svgEl("text", { x: pad.l + (gi + 0.5) * groupW, y: H - 6, "text-anchor": "middle", fill: "var(--fg)", "font-size": 12 }, lb));
+        });
+        mainReadout.innerHTML = `<span>滑價敏感度（等風險 t 值）</span><span><span class="dot" style="background:var(--c1)"></span>方案3（3點仍 2.67）　<span class="dot" style="background:var(--c2)"></span>方案1（3點仍 2.11）　<span class="dot" style="background:var(--muted)"></span>原版（2點即跌破 1.4）</span>`;
+        return;
+      }
+
+      let lines = [], isR = false;
+      if (view === "ntd") {
+        lines = [
+          { name: "原版 50/75+150", data: D.curves.orig.ntd, c: "var(--muted)", dash: "4,3", w: 1.8 },
+          { name: "方案1(統一版)", data: D.curves.p1.ntd, c: "var(--c2)", dash: "", w: 2.3 },
+          { name: "方案3(上線版)", data: D.curves.p3.ntd, c: "var(--c1)", dash: "", w: 3.0 }
+        ];
+      } else if (view === "r") {
+        isR = true;
+        lines = [
+          { name: "原版 50/75+150", data: D.curves.orig.r, c: "var(--muted)", dash: "4,3", w: 1.8 },
+          { name: "方案1(統一版)", data: D.curves.p1.r, c: "var(--c2)", dash: "", w: 2.3 },
+          { name: "方案3(上線版)", data: D.curves.p3.r, c: "var(--c1)", dash: "", w: 3.0 }
+        ];
+      } else if (view === "split") {
+        lines = [
+          { name: "非結算日・次近到期(304筆)", data: D.curves.p3_norm.ntd, c: "var(--c2)", dash: "", w: 2.4 },
+          { name: "結算日・0DTE抱結算(187筆)", data: D.curves.p3_0dte.ntd, c: "var(--c3)", dash: "", w: 2.4 },
+          { name: "方案3 合併(491筆)", data: D.curves.p3.ntd, c: "var(--c1)", dash: "", w: 3.0 }
+        ];
+      } else {
+        lines = [
+          { name: "原版回撤(最大-8.3萬)", data: D.curves.orig.dd, c: "var(--err)", dash: "4,3", w: 1.8 },
+          { name: "方案1回撤(最大-3.1萬)", data: D.curves.p1.dd, c: "var(--c2)", dash: "", w: 2.2 },
+          { name: "方案3回撤(最大-4.2萬)", data: D.curves.p3.dd, c: "var(--c1)", dash: "", w: 2.5 }
+        ];
+      }
+
+      const allV = lines.flatMap(l => l.data).concat([0]);
+      const step = isR ? 20 : (view === "dd" ? 20000 : 50000);
+      const yMin = Math.floor(Math.min(...allV) / step) * step;
+      const yMax = Math.ceil(Math.max(...allV) / step) * step;
+      const xOf = i => pad.l + (i / (D.months.length - 1)) * cw;
+      const yOf = v => pad.t + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * ch;
+
+      for (let s = 0; s <= 4; s++) {
+        const v = yMin + (s / 4) * (yMax - yMin);
+        const y = yOf(v);
+        mainSvg.appendChild(svgEl("line", { x1: pad.l, y1: y, x2: W - pad.r, y2: y, stroke: "var(--border)", "stroke-dasharray": "3,3" }));
+        const lbl = isR ? `${Math.round(v)}R` : `${(v / 10000).toFixed(view === "dd" ? 1 : 0)}萬`;
+        mainSvg.appendChild(svgEl("text", { x: pad.l - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": 12 }, lbl));
+      }
+      if (yMin < 0 && yMax >= 0) {
+        mainSvg.appendChild(svgEl("line", { x1: pad.l, y1: yOf(0), x2: W - pad.r, y2: yOf(0), stroke: "var(--muted)", opacity: 0.5 }));
+      }
+      ["2021-02","2022-01","2023-01","2024-01","2025-01","2026-01","2026-11"].forEach(m => {
+        const i = D.months.indexOf(m);
+        if (i >= 0) mainSvg.appendChild(svgEl("text", { x: xOf(i), y: H - 6, "text-anchor": "middle", fill: "var(--muted)", "font-size": 12 }, m === "2026-11" ? "26/11" : m.slice(0, 4)));
+      });
+
+      lines.forEach(l => {
+        const d = l.data.map((v, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
+        mainSvg.appendChild(svgEl("path", { d, fill: "none", stroke: l.c, "stroke-width": l.w, "stroke-dasharray": l.dash, "stroke-linejoin": "round" }));
+      });
+
+      const guide = svgEl("line", { x1: pad.l, y1: pad.t, x2: pad.l, y2: pad.t + ch, stroke: "var(--fg)", "stroke-dasharray": "2,2", opacity: 0 });
+      mainSvg.appendChild(guide);
+      const dots = lines.map(l => {
+        const c = svgEl("circle", { r: 4, fill: l.c, stroke: "var(--card)", "stroke-width": 1.5, opacity: 0 });
+        mainSvg.appendChild(c);
+        return c;
+      });
+
+      function show(i) {
+        guide.setAttribute("x1", xOf(i)); guide.setAttribute("x2", xOf(i)); guide.setAttribute("opacity", 0.35);
+        lines.forEach((l, k) => { dots[k].setAttribute("cx", xOf(i)); dots[k].setAttribute("cy", yOf(l.data[i])); dots[k].setAttribute("opacity", 1); });
+        const fmt = v => isR ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}R` : `${v >= 0 ? "+" : ""}${Math.round(v).toLocaleString("en-US")} 元`;
+        mainReadout.innerHTML = `<b style="color:var(--fg)">${D.months[i]}</b><span>` +
+          lines.map(l => `<span style="margin-left:12px;"><span class="dot" style="background:${l.c}"></span>${l.name}: <b style="color:var(--fg)">${fmt(l.data[i])}</b></span>`).join("") + `</span>`;
+      }
+      show(D.months.length - 1);
+
+      const hit = svgEl("rect", { x: pad.l, y: pad.t, width: cw, height: ch, fill: "transparent", cursor: "crosshair" });
+      hit.addEventListener("mousemove", e => {
+        const r = mainSvg.getBoundingClientRect();
+        const idx = Math.max(0, Math.min(D.months.length - 1, Math.round(((e.clientX - r.left) / r.width * W - pad.l) / cw * (D.months.length - 1))));
+        show(idx);
+      });
+      mainSvg.appendChild(hit);
+    }
+
+    document.querySelectorAll(".vbtn").forEach(b => b.addEventListener("click", () => { view = b.dataset.view; drawMain(); }));
+    drawMain();
+  </script>
+</body>
+</html>

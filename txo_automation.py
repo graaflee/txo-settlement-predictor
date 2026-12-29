@@ -38,6 +38,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 HISTORY_FILE = PROJECT_DIR / "backtest_history.json"
 EMAIL_CONFIG_FILE = PROJECT_DIR / "email_config.json"  # 不進 git（見 .gitignore），裡面存 Gmail 應用程式密碼
 HTML_FILE = PROJECT_DIR / "TXO結算價預測 (1).html"
+BUYER_HTML_FILE = PROJECT_DIR / "buyer.html"
 SHIOAJI_CONFIG_FILE = PROJECT_DIR / "shioaji_config.json"  # 不進 git，裡面存永豐 API Key/Secret
 INTRADAY_STATE_FILE = PROJECT_DIR / "intraday_pcp_state.json"  # 不進 git，只是拿來跟上次比對用的暫存值
 DASHBOARD_URL = "https://graaflee.github.io/txo-settlement-predictor/"  # GitHub Pages，網頁以 index.html 發布
@@ -61,7 +62,7 @@ MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市�
 IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
 DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
 GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json", "vol_history.json",
-                   "am_report.json", "review_state.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
+                   "am_report.json", "review_state.json", "buyer.html"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -988,6 +989,54 @@ def signal_preview_am(day, bars=None):
     return obj
 
 
+BUYER_PAPER_FIELDS = [
+    "date", "mode", "settle_type", "expiry", "atr14", "resid_min",
+    "prev_close", "ma20", "night_close", "open", "resid",
+    "r1", "r2", "direction", "side",
+    "atm_strike", "atm_px", "pick_strike", "is_otm",
+    "pick_last", "pick_bid", "pick_ask", "pick_vol",
+    "sl_pct", "est_sl_px", "est_max_risk_ntd", "note",
+    "status", "entry_px", "exit_px", "exit_reason",
+    "settle_fsp", "net_pts", "net_ntd", "r_mult", "data_src",
+]
+
+
+def sync_buyer_playbook_html(paper_path=None, html_path=BUYER_HTML_FILE):
+    """把 opt_buyer_paper.csv 的最新實盤紙上追蹤紀錄注入雲端互動面板 buyer.html。"""
+    pp = Path(paper_path) if paper_path else OPT_PAPER_FILE
+    hp = Path(html_path)
+    if not pp.exists() or not hp.exists():
+        return False
+    try:
+        with open(pp, encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        for r in rows:
+            for k in BUYER_PAPER_FIELDS:
+                r.setdefault(k, "")
+            if not r["status"]:
+                r["status"] = "no_trade" if str(r.get("direction") or "0") == "0" else "pending"
+                if r["status"] == "no_trade" and not r["exit_reason"]:
+                    r["exit_reason"] = "無交易"
+        rows.sort(key=lambda r: r.get("date", ""))
+        payload = {
+            "updated_at": datetime.now(TAIPEI).strftime("%Y-%m-%d %H:%M"),
+            "rows": rows,
+        }
+        html = hp.read_text(encoding="utf-8")
+        pattern = r"(/\* LIVE_PAPER_DATA_START \*/\s*const LIVE_PAPER = ).*?(;\s*/\* LIVE_PAPER_DATA_END \*/)"
+        if not re.search(pattern, html, flags=re.S):
+            print(f"（純買方互動面板 {hp.name} 找不到 LIVE_PAPER_DATA_START 標記，略過同步。）")
+            return False
+        data_js = json.dumps(payload, ensure_ascii=False)
+        new_html = re.sub(pattern, lambda m: f"{m.group(1)}{data_js}{m.group(2)}", html, count=1, flags=re.S)
+        hp.write_text(new_html, encoding="utf-8")
+        print(f"（已同步 {len(rows)} 筆實盤紙上追蹤紀錄至 {hp.name}）")
+        return True
+    except Exception as e:
+        print(f"（純買方互動面板同步失敗，不影響主流程：{e}）")
+        return False
+
+
 def signal_preview_open(day):
     """8:46：用選擇權通知剛記下的 8:45 開盤價與夜盤收盤（opt_buyer_paper.csv）算夜盤殘差與雙確認。
     今天沒有那一列（出差、啟動太晚、抓不到開盤）回傳 None，網頁維持清晨版。"""
@@ -1014,6 +1063,54 @@ def signal_preview_open(day):
            "open": open_px, "sig": {"1": r1, "2": r2, "3": r1 if r1 == r2 else 0}}
     set_html_const("SIGNAL_PREVIEW", obj)
     return obj
+
+
+BUYER_PAPER_FIELDS = [
+    "date", "mode", "settle_type", "expiry", "atr14", "resid_min",
+    "prev_close", "ma20", "night_close", "open", "resid",
+    "r1", "r2", "direction", "side",
+    "atm_strike", "atm_px", "pick_strike", "is_otm",
+    "pick_last", "pick_bid", "pick_ask", "pick_vol",
+    "sl_pct", "est_sl_px", "est_max_risk_ntd", "note",
+    "status", "entry_px", "exit_px", "exit_reason",
+    "settle_fsp", "net_pts", "net_ntd", "r_mult", "data_src",
+]
+
+
+def sync_buyer_playbook_html(paper_path=None, html_path=BUYER_HTML_FILE):
+    """把 opt_buyer_paper.csv 的最新實盤紙上追蹤紀錄注入雲端互動面板 buyer.html。"""
+    pp = Path(paper_path) if paper_path else OPT_PAPER_FILE
+    hp = Path(html_path)
+    if not pp.exists() or not hp.exists():
+        return False
+    try:
+        with open(pp, encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        for r in rows:
+            for k in BUYER_PAPER_FIELDS:
+                r.setdefault(k, "")
+            if not r["status"]:
+                r["status"] = "no_trade" if str(r.get("direction") or "0") == "0" else "pending"
+                if r["status"] == "no_trade" and not r["exit_reason"]:
+                    r["exit_reason"] = "無交易"
+        rows.sort(key=lambda r: r.get("date", ""))
+        payload = {
+            "updated_at": datetime.now(TAIPEI).strftime("%Y-%m-%d %H:%M"),
+            "rows": rows,
+        }
+        html = hp.read_text(encoding="utf-8")
+        pattern = r"(/\* LIVE_PAPER_DATA_START \*/\s*const LIVE_PAPER = ).*?(;\s*/\* LIVE_PAPER_DATA_END \*/)"
+        if not re.search(pattern, html, flags=re.S):
+            print(f"（純買方互動面板 {hp.name} 找不到 LIVE_PAPER_DATA_START 標記，略過同步。）")
+            return False
+        data_js = json.dumps(payload, ensure_ascii=False)
+        new_html = re.sub(pattern, lambda m: f"{m.group(1)}{data_js}{m.group(2)}", html, count=1, flags=re.S)
+        hp.write_text(new_html, encoding="utf-8")
+        print(f"（已同步 {len(rows)} 筆實盤紙上追蹤紀錄至 {hp.name}）")
+        return True
+    except Exception as e:
+        print(f"（純買方互動面板同步失敗，不影響主流程：{e}）")
+        return False
 
 
 def fetch_settlement_prices(year, month):
@@ -1853,11 +1950,13 @@ if __name__ == "__main__":
         intraday_pcp_check()
     elif mode == "midday":  # 手動補跑 9:10 的方向訊號與更新預測
         midday_job()
-    elif mode == "signals_open":  # 8:46 選擇權通知之後更新夜盤殘差與雙確認
+    elif mode == "signals_open":  # 8:46 選擇權通知之後更新夜盤殘差、雙確認與純買方互動面板
         today = datetime.now(TAIPEI)
         sync_remote()
-        if signal_preview_open(today):
-            git_commit_and_push(f"8:46 方向訊號 {today:%Y-%m-%d}")
+        updated_sig = bool(signal_preview_open(today))
+        updated_buyer = bool(sync_buyer_playbook_html())
+        if updated_sig or updated_buyer:
+            git_commit_and_push(f"8:46 方向訊號與純買方面板 {today:%Y-%m-%d}")
     elif mode == "review":  # 只預覽目前這一季的檢視報告，不寄信、不記錄
         today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
