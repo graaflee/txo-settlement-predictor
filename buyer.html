@@ -210,10 +210,10 @@
           <text x="368" y="49" text-anchor="middle" fill="var(--c2)" font-size="12" font-weight="600">否（平常日）</text>
 
           <rect x="434" y="14" width="206" height="96" rx="10" fill="var(--bg)" stroke="var(--c2)" stroke-width="1.5" />
-          <text x="537" y="36" text-anchor="middle" fill="var(--c2)" font-size="13" font-weight="700">次近到期・雙確認</text>
+          <text x="537" y="36" text-anchor="middle" fill="var(--c2)" font-size="13" font-weight="700">最近週選・雙確認</text>
           <text x="537" y="56" text-anchor="middle" fill="var(--fg)" font-size="12">條件：趨勢與殘差同向</text>
-          <text x="537" y="75" text-anchor="middle" fill="var(--fg)" font-size="12">9:00 買 1 口「非當日到期」</text>
-          <text x="537" y="94" text-anchor="middle" fill="var(--muted)" font-size="12">權利金 ≤ 333點（超額改價外）</text>
+          <text x="537" y="75" text-anchor="middle" fill="var(--fg)" font-size="12">9:00 買 1 口「合約#1 整百」</text>
+          <text x="537" y="94" text-anchor="middle" fill="var(--muted)" font-size="12">≤333點・價差≤min(8點,5%)</text>
 
           <line x1="640" y1="62" x2="674" y2="62" stroke="var(--c2)" stroke-width="1.5" marker-end="url(#arr)" />
 
@@ -230,7 +230,7 @@
           <text x="537" y="208" text-anchor="middle" fill="var(--c1)" font-size="13" font-weight="700">0DTE・夜盤殘差</text>
           <text x="537" y="228" text-anchor="middle" fill="var(--fg)" font-size="12">條件：|殘差| ≥ 0.10×ATR</text>
           <text x="537" y="247" text-anchor="middle" fill="var(--fg)" font-size="12">9:00 買 1 口「當日到期」</text>
-          <text x="537" y="266" text-anchor="middle" fill="var(--muted)" font-size="12">權利金 ≤ 100點（超額改價外）</text>
+          <text x="537" y="266" text-anchor="middle" fill="var(--muted)" font-size="12">≤100點・限整百（超額改價外）</text>
 
           <line x1="640" y1="234" x2="674" y2="234" stroke="var(--c1)" stroke-width="1.5" marker-end="url(#arr)" />
 
@@ -257,7 +257,7 @@
         <label class="field">
           <span class="field-top">今日類型</span>
           <select id="sim-mode">
-            <option value="normal">平常日（次近到期・雙確認）</option>
+            <option value="normal">平常日（最近週選・雙確認）</option>
             <option value="settle">結算日（週三W/週五F/月選・0DTE）</option>
           </select>
         </label>
@@ -369,7 +369,7 @@
       }
 
       const last = rows[rows.length - 1];
-      const modeLbl = r => r.mode === "settle_0dte" ? (r.settle_type || "結算日") + " 0DTE" : (r.mode === "skip_monthly" ? "月結算略過" : "平常日・次近");
+      const modeLbl = r => r.mode === "settle_0dte" ? (r.settle_type || "結算日") + " 0DTE" : (r.mode === "skip_monthly" ? "月結算略過" : "平常日・最近週選");
       const dir = Number(last.direction || 0);
       const badgeColor = dir === 1 ? "var(--err)" : (dir === -1 ? "var(--ok)" : "var(--muted)");
       const badgeText = dir === 0 ? "今天不做" : `買 ${last.side}（${dir === 1 ? "偏多" : "偏空"}）`;
@@ -412,7 +412,7 @@
 
       kpiBox.innerHTML =
         bucketStats(() => true, "實盤合計（2026-12-28 起）", "var(--c1)") +
-        bucketStats(r => r.mode === "normal_next", "平常日・次近到期（獨立記帳）", "var(--c2)") +
+        bucketStats(r => r.mode === "normal_next", "平常日・最近週選（獨立記帳）", "var(--c2)") +
         bucketStats(r => r.mode === "settle_0dte", "結算日・0DTE 抱結算（獨立記帳）", "var(--c3)");
 
       tbody.innerHTML = [...rows].reverse().map(r => {
@@ -559,7 +559,7 @@
         els.out.innerHTML = `
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
             <span class="badge" style="background:var(--c2)">平常日雙確認觸發</span>
-            <b>9:00 買 1 口次近到期 ${side}</b>
+            <b>9:00 買 1 口最近週選（合約#1 整百）${side}</b>
           </div>
           <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
             <div>・殘差門檻：±${thr} 點（實際 ${resid >= 0 ? "+" : ""}${resid} 點，與 MA20 趨勢同向）</div>
@@ -644,7 +644,7 @@
         ];
       } else if (view === "split") {
         lines = [
-          { name: "非結算日・次近到期(304筆)", data: D.curves.p3_norm.ntd, c: "var(--c2)", dash: "", w: 2.4 },
+          { name: "非結算日・最近週選(304筆)", data: D.curves.p3_norm.ntd, c: "var(--c2)", dash: "", w: 2.4 },
           { name: "結算日・0DTE抱結算(187筆)", data: D.curves.p3_0dte.ntd, c: "var(--c3)", dash: "", w: 2.4 },
           { name: "方案3 合併(491筆)", data: D.curves.p3.ntd, c: "var(--c1)", dash: "", w: 3.0 }
         ];
