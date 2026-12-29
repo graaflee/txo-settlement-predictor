@@ -149,6 +149,7 @@
               <th>訊號</th>
               <th>選約（價平→改價外）</th>
               <th>8:46 買/賣(價差)</th>
+              <th>停損 / 鎖利(2x→1.5x)</th>
               <th>進/出場</th>
               <th>結果</th>
               <th>淨損益(元)</th>
@@ -379,19 +380,34 @@
 
       let detailLine = `ATR14 = <b>${last.atr14 || "—"}</b>（門檻 ±${last.resid_min || "—"} 點）｜MA20 趨勢：<b>${trendWord}</b>｜夜盤殘差：<b>${residStr}</b>`;
       let strikeLine = "";
-      if (dir !== 0) {
+      let lockLine = "";
+      if (dir !== 0 && last.pick_strike) {
         const otmTag = last.is_otm === "1" ? `改價外 ${last.pick_strike}（價平 ${last.atm_strike} / ${last.atm_px}點）` : `價平 ${last.pick_strike || "—"}`;
         const spread = (last.pick_ask && last.pick_bid) ? (Number(last.pick_ask) - Number(last.pick_bid)) : null;
         strikeLine = `<div style="font-size:12.5px;">選約：<b>${last.expiry || ""} ${otmTag} ${last.side}</b>｜8:46 買/賣：${last.pick_bid || "—"}/${last.pick_ask || "—"}${spread !== null ? `（價差 ${spread.toFixed(1)} 點）` : ""}｜預估最大風險：${last.est_max_risk_ntd ? Number(last.est_max_risk_ntd).toLocaleString("en-US") + " 元" : "—"}</div>`;
+        const refPx = Number(last.entry_px || last.pick_last || last.pick_ask || 0);
+        if (last.mode === "normal_next" && refPx > 0) {
+          const slPx = last.est_sl_px || (Math.round(refPx * 0.7 * 10) / 10);
+          const trigPx = Math.round(refPx * 2.0 * 10) / 10;
+          const lockPx = Math.round(refPx * 1.5 * 10) / 10;
+          const lockNtd = Math.round(refPx * 0.5 * 50);
+          lockLine = `<div style="font-size:12.5px;color:var(--c2);">🔒 <b>風控與鎖利</b>：停損 −30%（約 <b>${slPx}</b> 點）｜盤中觸 <b>2x（約 ${trigPx} 點）</b> → 停損上移至 <b>1.5x（約 ${lockPx} 點，鎖 +${lockNtd.toLocaleString("en-US")} 元）</b>｜上方不封頂</div>`;
+        } else if (last.mode === "settle_0dte") {
+          lockLine = `<div style="font-size:12.5px;color:var(--c1);">📌 <b>0DTE 出場</b>：不設盤中停損／不停利，直接抱到 13:30 官方結算。</div>`;
+        }
+      } else if (dir !== 0 && last.exit_reason === "價差/流動性略過") {
+        strikeLine = `<div style="font-size:12.5px;color:var(--warn);">⚠️ 訊號觸發但價差／流動性濾網未通過，當日略過不做。</div>`;
       }
+      const statusLabel = last.status === "settled" ? "已結算" : (last.status === "pending" ? "待隔日結算" : (last.exit_reason || "無交易"));
       latestBox.innerHTML = `
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
           <span class="badge" style="background:${badgeColor}">${badgeText}</span>
           <b>${last.date}（${modeLbl(last)}）</b>
-          <span style="font-size:12px;color:var(--muted)">狀態：${last.status === "settled" ? "已結算" : (last.status === "pending" ? "待隔日結算" : "無交易")}</span>
+          <span style="font-size:12px;color:var(--muted)">狀態：${statusLabel}</span>
         </div>
         <div style="font-size:12.5px;">${detailLine}</div>
-        ${strikeLine}`;
+        ${strikeLine}
+        ${lockLine}`;
 
       function bucketStats(filterFn, title, accent) {
         const sub = rows.filter(filterFn);
@@ -422,8 +438,20 @@
         const baTxt = (r.pick_bid || r.pick_ask)
           ? `${r.pick_bid || "—"}/${r.pick_ask || "—"}${r.pick_ask && r.pick_bid ? `(${(Number(r.pick_ask) - Number(r.pick_bid)).toFixed(0)})` : ""}`
           : "—";
+        const refPx = Number(r.entry_px || r.pick_last || r.pick_ask || 0);
+        let lockCell = "—";
+        if (d !== 0 && r.pick_strike) {
+          if (r.mode === "settle_0dte") {
+            lockCell = `<span style="color:var(--muted)">抱結算</span>`;
+          } else if (refPx > 0) {
+            const slPx = r.est_sl_px || (Math.round(refPx * 0.7 * 10) / 10);
+            lockCell = `${slPx} / <span style="color:var(--c2)">${Math.round(refPx * 2.0)}→${Math.round(refPx * 1.5)}</span>`;
+          }
+        }
         const ioTxt = r.entry_px ? `${r.entry_px}→${r.exit_px || "—"}` : "—";
-        const resTxt = r.status === "pending" ? `<span style="color:var(--warn)">待結算</span>` : (r.exit_reason || "—");
+        const resTxt = r.status === "pending"
+          ? `<span style="color:var(--warn)">待結算</span>`
+          : (r.exit_reason === "鎖利" ? `<b style="color:var(--c2)">🔒 鎖利</b>` : (r.exit_reason || "—"));
         const ntdVal = r.net_ntd !== "" ? Number(r.net_ntd) : null;
         const ntdCell = ntdVal !== null
           ? `<b style="color:${ntdVal >= 0 ? "var(--ok)" : "var(--err)"}">${ntdVal >= 0 ? "+" : ""}${Math.round(ntdVal).toLocaleString("en-US")}</b>`
@@ -439,6 +467,7 @@
           <td>${sigTxt}</td>
           <td>${pickTxt}</td>
           <td>${baTxt}</td>
+          <td>${lockCell}</td>
           <td>${ioTxt}</td>
           <td>${resTxt}</td>
           <td>${ntdCell}</td>
