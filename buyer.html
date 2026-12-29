@@ -220,8 +220,8 @@
           <rect x="678" y="14" width="190" height="96" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
           <text x="773" y="36" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">出場（控風險＋留肥尾）</text>
           <text x="773" y="58" text-anchor="middle" fill="var(--err)" font-size="12" font-weight="600">停損：成交價 −30%（≤5,000）</text>
-          <text x="773" y="77" text-anchor="middle" fill="var(--ok)" font-size="12" font-weight="600">停利：不設上限</text>
-          <text x="773" y="95" text-anchor="middle" fill="var(--muted)" font-size="12">沒停損抱到 13:40 平倉</text>
+          <text x="773" y="77" text-anchor="middle" fill="var(--ok)" font-size="12" font-weight="600">達 2x 鎖 1.5x｜上方不封頂</text>
+          <text x="773" y="95" text-anchor="middle" fill="var(--muted)" font-size="12">沒觸發抱到 13:40 平倉</text>
 
           <path d="M 310 198 L 310 238 L 430 238" fill="none" stroke="var(--c1)" stroke-width="1.8" marker-end="url(#arr)" />
           <text x="368" y="255" text-anchor="middle" fill="var(--c1)" font-size="12" font-weight="600">是（週三W/週五F/月選）</text>
@@ -556,6 +556,9 @@
       } else {
         const slPx = Math.round(effPrem * 0.70 * 10) / 10;
         const slNtd = Math.round(effPrem * 0.30 * 50);
+        const trigPx = Math.round(effPrem * 2.0 * 10) / 10;
+        const lockPx = Math.round(effPrem * 1.5 * 10) / 10;
+        const lockNtd = Math.round(effPrem * 0.5 * 50);
         els.out.innerHTML = `
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
             <span class="badge" style="background:var(--c2)">平常日雙確認觸發</span>
@@ -567,7 +570,7 @@
             <div>・選約結果：${needOtm
               ? `<b style="color:var(--warn)">價平 ${atm} 點超額 → 往價外挑第一個 ≤ ${Math.floor(maxPrem)} 點的有量履約價</b>（假設選到 ${effPrem} 點，權利金約 ${(effPrem * 50).toLocaleString("en-US")} 元）`
               : `<b style="color:var(--ok)">價平 ${atm} 點在上限內 → 直接買價平</b>（權利金 ${(atm * 50).toLocaleString("en-US")} 元）`}</div>
-            <div>・出場規則：進場後掛 <b style="color:var(--err)">${slPx} 點停損（−30%，約虧 ${slNtd.toLocaleString("en-US")} 元）</b>，<b>不設停利</b>，沒停損抱到 13:40 平倉。</div>
+            <div>・出場規則：進場後掛 <b style="color:var(--err)">${slPx} 點停損（−30%，約虧 ${slNtd.toLocaleString("en-US")} 元）</b>；盤中若觸 <b style="color:var(--ok)">${trigPx} 點（2.0x 翻倍）</b> 停損上移至 <b style="color:var(--ok)">${lockPx} 點（1.5x，鎖 +${lockNtd.toLocaleString("en-US")} 元）</b>；上方不封頂，13:40 平倉。</div>
           </div>`;
       }
     }
