@@ -30,6 +30,7 @@ import shutil
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 
+import market_day
 import vol_har
 from pathlib import Path
 from urllib import request, parse
@@ -58,11 +59,12 @@ AM_DONE_FILE = PROJECT_DIR / "am_done.json"
 # 2026-12-23 雲端 afternoon：日盤收盤（pm）、盤後結算（closing）也改由 GitHub Actions 先跑，誰寄出的記在這裡。
 AFTERNOON_DONE_FILE = PROJECT_DIR / "afternoon_done.json"
 AFTERNOON_CLOUD_FROM = "2026/12/24"  # 12/23 結算日仍由筆電舊版 runner 做，隔天登入載入新版後才由雲端接手
-MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年
+MARKET_HOLIDAYS_FILE = PROJECT_DIR / "market_holidays.json"  # 證交所休市日（只列平日），每年 12 月補隔年；所有專案都讀這一份
+MARKET_TODAY_FILE = PROJECT_DIR / "market_today.json"  # 今天有沒有開盤（雲端 am 寫，讀法見 market_day.py）
 IN_CLOUD = os.environ.get("GITHUB_ACTIONS") == "true"
 DRY_RUN = os.environ.get("TXO_DRY_RUN") == "1"  # 只印出信件內文：不寄信、不 commit/push、不寫 am_done.json
 GIT_EXTRA_FILES = ["pending_prediction.json", "am_done.json", "afternoon_done.json", "vol_history.json",
-                   "am_report.json", "review_state.json", "buyer.html"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
+                   "am_report.json", "review_state.json", "buyer.html", "market_today.json", "market_holidays.json"]  # 雲端 am 寫、筆電 mid/closing 讀，所以要進版控
 REVIEW_WINDOW = 25            # 季檢視的判斷依據：最近幾次結算
 REVIEW_BASELINE_RATIO = 1.2   # 主預測平均誤差超過簡單基準這個倍數就建議重評
 INTRADAY_ALERT_THRESHOLD = 150  # 盤中隱含價比上次查詢變動達到這個點數才寄信提醒
@@ -1439,19 +1441,55 @@ def generate_prediction_report(session_label, use_today_csv, save_pending):
 
 
 def is_market_holiday(day):
-    """週末或 market_holidays.json 列的休市日回傳 True。檔案讀不到就只看週末（寧可多跑不要漏跑）。"""
-    if day.weekday() >= 5:
-        return True
+    """週末或休市日回傳 True。判斷只寫在 market_day.py，所有專案共用。"""
+    return market_day.is_closed(day)
+
+
+def write_market_today(day):
+    """清晨由雲端寫出「今天有沒有開盤」並推上 GitHub，其他專案都讀這一份。"""
+    iso = day.strftime("%Y-%m-%d")
+    days = json.loads(MARKET_HOLIDAYS_FILE.read_text(encoding="utf-8")).get(str(day.year))
+    if days is None:
+        print(f"::warning::{MARKET_HOLIDAYS_FILE.name} 還沒有 {day.year} 年，今天只用週末判斷")
+    closed = day.weekday() >= 5 or iso in (days or [])
+    rec = {"date": iso, "open": not closed, "reason": "休市日" if closed else ""}
     try:
-        data = json.loads(MARKET_HOLIDAYS_FILE.read_text(encoding="utf-8"))
-    except Exception as e:
-        print(f"（讀不到 {MARKET_HOLIDAYS_FILE.name}，只用週末判斷：{e}）")
-        return False
-    year = str(day.year)
-    if year not in data:
-        print(f"（{MARKET_HOLIDAYS_FILE.name} 還沒有 {year} 年的休市日，請照證交所公告補上）")
-        return False
-    return day.strftime("%Y-%m-%d") in data[year]
+        old = json.loads(MARKET_TODAY_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        old = {}
+    if old.get("date") == iso and old.get("suspected"):
+        rec["suspected"] = old["suspected"]
+    if rec == old or DRY_RUN:
+        return
+    MARKET_TODAY_FILE.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    git_commit_and_push(f"今天{'休市' if closed else '有開盤'} {iso}")
+
+
+def push_suspected():
+    """早上那班發現完全沒有 K 棒時，把「疑似臨時休市」寫進 market_today.json。沒有標記就什麼都不做。"""
+    iso = datetime.now(TAIPEI).strftime("%Y-%m-%d")
+    mark = market_day._read(market_day.SUSPECT) or {}
+    if mark.get("date") != iso:
+        print("今天沒有疑似休市標記。")
+        return
+    MARKET_TODAY_FILE.write_text(json.dumps({"date": iso, "open": True, "reason": "", "suspected": mark["by"]},
+                                            ensure_ascii=False, indent=2), encoding="utf-8")
+    git_commit_and_push(f"疑似臨時休市 {iso}")
+
+
+def close_day(iso, reason):
+    """確定臨時休市（颱風假）：補進年度清單並推上 GitHub，所有專案下一次檢查就會停。"""
+    datetime.strptime(iso, "%Y-%m-%d")
+    ok, err = sync_remote()
+    if not ok:
+        sys.exit(f"同步 GitHub 失敗，沒有寫入：{err}")
+    data = json.loads(MARKET_HOLIDAYS_FILE.read_text(encoding="utf-8"))
+    data[iso[:4]] = sorted(set(data.get(iso[:4], [])) | {iso})
+    MARKET_HOLIDAYS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if iso == datetime.now(TAIPEI).strftime("%Y-%m-%d"):
+        MARKET_TODAY_FILE.write_text(json.dumps({"date": iso, "open": False, "reason": reason},
+                                                ensure_ascii=False, indent=2), encoding="utf-8")
+    git_commit_and_push(f"休市 {iso} {reason}")
 
 
 def am_done_today(day):
@@ -1627,6 +1665,9 @@ def afternoon_cloud(sleep_sec=600):
                     continue
             waiting.append(name)
         if DRY_RUN or not waiting:
+            if missed and market_day.suspected(now):
+                print(f"今天疑似臨時休市，沒有收盤資料是正常的：{missed}")
+                return True
             if missed:
                 print(f"::error::時間窗已過仍未寄出：{missed}")
             if not missed:
@@ -1639,10 +1680,14 @@ def afternoon_cloud(sleep_sec=600):
 def predict_am_cloud():
     """GitHub Actions 排程進入點：休市日或今天已經有人寄過 am 就直接結束（回傳 True 表示不用重試）。"""
     today = datetime.now(TAIPEI)
+    sync_remote()
+    try:
+        write_market_today(today)
+    except Exception as e:
+        print(f"::warning::market_today.json 沒寫成，其他專案會改看年度清單：{e!r}")
     if is_market_holiday(today):
         print(f"{today:%Y/%m/%d} 休市，不跑 am。")
         return True
-    sync_remote()
     done = am_done_today(today)
     if done:
         print(f"今天的 am 已經由 {done.get('by')} 在 {done.get('at')} 寄出，略過。")
@@ -1948,6 +1993,12 @@ if __name__ == "__main__":
         closing_report()
     elif mode == "intraday_pcp":
         intraday_pcp_check()
+    elif mode in ("midday", "signals_open") and is_market_holiday(datetime.now(TAIPEI)):
+        print("今天休市，不更新網頁。")
+    elif mode == "push_suspected":  # opt-notice-cloud 早上那班最後呼叫
+        push_suspected()
+    elif mode == "close_day" and len(sys.argv) == 4:  # 颱風假：python txo_automation.py close_day 2027-07-10 颱風假
+        close_day(sys.argv[2], sys.argv[3])
     elif mode == "midday":  # 手動補跑 9:10 的方向訊號與更新預測
         midday_job()
     elif mode == "signals_open":  # 8:46 選擇權通知之後更新夜盤殘差、雙確認與純買方互動面板
@@ -1961,5 +2012,5 @@ if __name__ == "__main__":
         today = datetime.now(TAIPEI)
         print("\n".join(build_review(load_history(), today.year, (today.month - 1) // 3 + 1)))
     else:
-        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|afternoon_cloud|intraday_pcp|review|midday|signals_open]")
+        print("用法：python txo_automation.py [predict_am|predict_am_cloud|predict_pm|closing|afternoon_cloud|intraday_pcp|review|midday|signals_open|push_suspected|close_day 日期 原因]")
         sys.exit(1)
