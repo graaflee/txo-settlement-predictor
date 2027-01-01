@@ -1601,6 +1601,41 @@ def send_held(held, now):
     return True
 
 
+def afternoon_backup():
+    """本機 16:00 的檢查（opt-notice-cloud 的 local_backup.py 呼叫）：雲端都寄了就結束，缺的才補寄一次。
+    成功回傳 True；失敗時最後一行印出原因，給警示信用。"""
+    now = datetime.now(TAIPEI)
+    if is_market_holiday(now) or market_day.suspected(now):
+        print("今天休市或疑似臨時休市，沒有下午的信。")
+        return True
+    sync_remote()
+    jobs = {"pm": predict_pm}
+    if settlement_date() == now.strftime("%Y/%m/%d"):
+        jobs["closing"] = closing_report
+    label = {"pm": "日盤收盤資料", "closing": "結算價"}
+
+    def missing():
+        return [n for n in jobs if not job_done_today(n, now)]
+    need = missing()
+    if not need:
+        print("雲端已寄出")
+        return True
+    held = {n: m for n in need if (m := collect_mail(jobs[n]))}
+    sync_remote()
+    need = missing()
+    if not need:
+        print("雲端剛剛已寄出")
+        return True
+    if any(n not in held for n in need):
+        print("抓不到" + "、".join(label[n] for n in need if n not in held) + "（台期所可能還沒公布），沒有補寄")
+        return False
+    if not send_held({n: held[n] for n in need}, now):
+        print("資料有抓到，但信寄不出去")
+        return False
+    print("已由本機補寄")
+    return True
+
+
 def cloud_quarterly_review():
     """每季一次，跟著下午那班寄；失敗不影響當天播報，隔天會再試。"""
     try:
@@ -1995,6 +2030,8 @@ if __name__ == "__main__":
         intraday_pcp_check()
     elif mode in ("midday", "signals_open") and is_market_holiday(datetime.now(TAIPEI)):
         print("今天休市，不更新網頁。")
+    elif mode == "afternoon_backup":  # 本機 16:00 檢查，缺信才補寄
+        sys.exit(0 if afternoon_backup() else 1)
     elif mode == "push_suspected":  # opt-notice-cloud 早上那班最後呼叫
         push_suspected()
     elif mode == "close_day" and len(sys.argv) == 4:  # 颱風假：python txo_automation.py close_day 2027-07-10 颱風假

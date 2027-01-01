@@ -177,6 +177,17 @@ with tempfile.TemporaryDirectory() as d:
         check("補寄後結算仍只記一筆", len(ta.load_history()), 1)
         ta.send_email = fake
 
+        reset()
+        clock[0] = datetime(2026, 12, 30, 16, 0, tzinfo=T)
+        ta.market_day.suspected = lambda day: False
+        ta.fetch_settlement_prices = lambda y, m: {"X": 10.0}
+        check("本機下午：結算日全缺→補一封合併信", (ta.afternoon_backup(), mails), (True, [("16:00", "【TXO盤後播報】X 結算 10")]))
+        check("本機下午：已寄就不再寄", (ta.afternoon_backup(), len(mails)), (True, 1))
+        reset()
+        clock[0] = datetime(2026, 12, 30, 16, 0, tzinfo=T)
+        ta.fetch_settlement_prices = lambda y, m: {}
+        check("本機下午：結算價沒公布→不寄半封、回報失敗", (ta.afternoon_backup(), mails), (False, []))
+
         ta.save_am_report(clock[0], "X", True, 6, 6, "內文\n")
         rep = json.loads(ta.AM_REPORT_FILE.read_text(encoding="utf-8"))
         check("am_report 欄位", (rep["date"], rep["settle_today"], rep["ns"], rep["body"]), ("2026/12/30", True, 6, "內文"))
